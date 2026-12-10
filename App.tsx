@@ -1881,6 +1881,8 @@ const App: React.FC = () => {
         : currentRole !== 'ADMIN' && currentUser?.restaurantId
           ? `id=eq.${currentUser.restaurantId}`
           : undefined;
+    const menuRestaurantId = currentUser?.restaurantId
+      || (currentRole === 'CUSTOMER' ? sessionRestaurantId : undefined);
 
     channel.on('postgres_changes', {
         event: 'UPDATE', 
@@ -1906,8 +1908,23 @@ const App: React.FC = () => {
           return updated;
         });
         setLastSyncTime(new Date());
-      })
-      .on('postgres_changes', {
+      });
+
+    if (menuRestaurantId) {
+      channel.on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'menu_items',
+        filter: `restaurant_id=eq.${menuRestaurantId}`,
+      }, () => {
+        void fetchRestaurants().catch(error => {
+          console.error('Menu refresh failed:', error);
+        });
+        setLastSyncTime(new Date());
+      });
+    }
+
+    channel.on('postgres_changes', {
         event: '*',
         schema: 'public',
         table: 'subscriptions',
@@ -1931,7 +1948,7 @@ const App: React.FC = () => {
     return () => { 
       supabase.removeChannel(channel); 
     };
-  }, [currentRole, sessionLocation, sessionRestaurantId, currentUser?.restaurantId, rememberKnownOrderId]);
+  }, [currentRole, sessionLocation, sessionRestaurantId, currentUser?.restaurantId, rememberKnownOrderId, fetchRestaurants]);
 
   // Dedicated kitchen order channel. Every order source writes to the same
   // restaurant-scoped stream, so POS, QR, tableside, and future sources do not
