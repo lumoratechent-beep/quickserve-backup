@@ -2,12 +2,12 @@
 // Handles Stripe webhook events for subscription lifecycle
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import Stripe from 'stripe';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, isUat } from '../../lib/serverDatabase.js';
 import { calculateNextSubscriptionPeriod, calculatePaidSubscriptionPeriod } from '../../lib/subscriptionPeriod.js';
 import { upsertSubscriptionPayment } from '../../lib/subscriptionPayments.js';
 import { ensureAdminShopQuotationForSession } from '../../lib/adminShopOrders.js';
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || '');
+const stripe = isUat() ? null : new Stripe(process.env.STRIPE_SECRET_KEY || '');
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_KEY || '';
 
 const supabase = createClient(
@@ -124,6 +124,7 @@ async function getRawBody(req: VercelRequest): Promise<Buffer> {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (!stripe) return res.status(404).end();
   if (!supabaseServiceKey) {
     return res.status(500).json({ error: 'SUPABASE_SERVICE_KEY is not configured.' });
   }
@@ -165,6 +166,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         let shouldUpdateFeaturesNow = true;
 
         if (!restaurantId) break;
+
+        if (session.metadata?.type !== 'wallet_topup') {
+          const {data: converted, error} = await supabase.from('toyyibpay_bills')
+            .select('id').eq('restaurant_id',restaurantId).eq('kind','subscription').not('paid_at','is',null).limit(1);
+          if (error) throw error;
+          if (converted?.length) break;
+        }
 
         if (session.mode === 'subscription' && session.subscription) {
           // Recurring subscription created (with or without trial)
@@ -386,7 +394,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           }
         }
 
-        await supabase
+        const { data: matched, error: updateError } = await supabase
           .from('subscriptions')
           .update({
             status: statusMap[subscription.status] || subscription.status,
@@ -396,8 +404,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             ...(subscription.status === 'active' || subscription.status === 'trialing' ? ACCESS_UNLOCK_PATCH : {}),
             updated_at: new Date().toISOString(),
           })
-          .eq('restaurant_id', restaurantId);
+          .eq('restaurant_id', restaurantId)
+          .eq('stripe_subscription_id', subscription.id).select('id').maybeSingle();
 
+        if (updateError) throw updateError;
+        if (!matched) break;
         // Update restaurant features based on plan
         if (planId && PLAN_KITCHEN_MAP[planId]) {
           const { kitchenEnabled } = PLAN_KITCHEN_MAP[planId];
@@ -420,7 +431,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             status: 'canceled',
             updated_at: new Date().toISOString(),
           })
-          .eq('restaurant_id', restaurantId);
+          .eq('restaurant_id', restaurantId)
+          .eq('stripe_subscription_id', subscription.id);
         break;
       }
 
@@ -470,7 +482,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           localPeriodEnd = paidPeriod.periodEnd.toISOString();
         }
 
-        const { error: subError } = await supabase
+        const { data: paidSub, error: subError } = await supabase
           .from('subscriptions')
           .update({
             status: statusMap[subscription.status] || subscription.status,
@@ -483,11 +495,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             ...ACCESS_UNLOCK_PATCH,
             updated_at: new Date().toISOString(),
           })
-          .eq('restaurant_id', restaurantId);
+          .eq('restaurant_id', restaurantId)
+          .eq('stripe_subscription_id', subscription.id).select('id').maybeSingle();
 
         if (subError) {
-          console.error('Webhook: Failed to update subscription after paid invoice', subError);
+          throw subError;
         }
+        if (!paidSub) break;
 
         await supabase
           .from('users')

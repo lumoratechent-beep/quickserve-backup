@@ -43,3 +43,18 @@ test('starts a paid monthly Stripe retry from the actual paid time', () => {
   assert.equal(periodStart.toISOString(), '2026-06-25T14:30:00.000Z');
   assert.equal(periodEnd.toISOString(), '2026-07-25T14:30:00.000Z');
 });
+
+test('clamps month end and preserves Malaysia local time across UTC midnight', () => {
+  const january = new Date('2027-01-30T16:15:00.000Z'); // 31 Jan MYT
+  assert.equal(calculateNextSubscriptionPeriod(null,false,january).periodEnd.toISOString(),
+    '2027-02-27T16:15:00.000Z');
+  const leap = new Date('2028-02-28T17:00:00.000Z');
+  assert.equal(calculateNextSubscriptionPeriod(null,true,leap).periodEnd.toISOString(),
+    '2029-02-27T17:00:00.000Z');
+});
+
+test('calendar terms include the 31st day and leap day', () => {
+  const start = new Date('2027-07-12T02:00:00Z');
+  assert.equal(calculateNextSubscriptionPeriod(null,false,start).periodEnd.toISOString(),'2027-08-12T02:00:00.000Z');
+  assert.equal(calculateNextSubscriptionPeriod(null,true,start).periodEnd.toISOString(),'2028-07-12T02:00:00.000Z');
+});

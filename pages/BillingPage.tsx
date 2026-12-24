@@ -1,3 +1,4 @@
+import { calculateNextSubscriptionPeriod } from '../lib/subscriptionPeriod';
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Subscription, PlanId, DuitNowPayment } from '../src/types';
@@ -27,16 +28,6 @@ interface BillingHistoryRow extends BillingHistory {
   referenceNumber?: string | null;
 }
 
-interface PaymentMethod {
-  id: string;
-  brand: string;
-  last4: string;
-  expMonth: number;
-  expYear: number;
-  isDefault: boolean;
-  type: string; // 'credit' | 'debit'
-}
-
 interface Props {
   restaurantId: string;
   subscription: Subscription | null;
@@ -55,16 +46,10 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
   const [historySearchQuery, setHistorySearchQuery] = useState('');
   const [historyStatusFilter, setHistoryStatusFilter] = useState('ALL');
   const [historyMethodFilter, setHistoryMethodFilter] = useState('ALL');
-  const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
   const [autoRenew, setAutoRenew] = useState(!subscription?.cancel_at_period_end);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
-  const [isLoadingPayments, setIsLoadingPayments] = useState(false);
   const [isTogglingAutoRenew, setIsTogglingAutoRenew] = useState(false);
-  const [isAddingCard, setIsAddingCard] = useState(false);
-  const [isDeletingCard, setIsDeletingCard] = useState<string | null>(null);
-  const [isSettingDefaultPaymentMethod, setIsSettingDefaultPaymentMethod] = useState<string | null>(null);
-  const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
-  const [selectedMethodId, setSelectedMethodId] = useState<string | null>(null);
+  const [selectedMethodId, setSelectedMethodId] = useState('toyyibpay');
   const [isRenewing, setIsRenewing] = useState(false);
   const [showRenewConfirm, setShowRenewConfirm] = useState(false);
   const [renewError, setRenewError] = useState('');
@@ -120,28 +105,9 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
   }, [restaurantId]);
 
   useEffect(() => {
-    if (subscription?.stripe_customer_id) fetchPaymentMethods();
-    else setPaymentMethods([]);
-  }, [subscription?.stripe_customer_id]);
-
-  useEffect(() => {
     fetchWalletBalance();
   }, [restaurantId]);
 
-  // Re-check for stripe_customer_id after returning from setup session
-  useEffect(() => {
-    onSubscriptionUpdated?.();
-    fetchPaymentMethods();
-  }, []);
-
-  useEffect(() => {
-    if (selectedMethodId === 'wallet' || selectedMethodId === 'duitnow') return;
-    const def = paymentMethods.find(m => m.isDefault);
-    if (def) setSelectedMethodId(def.id);
-    else if (paymentMethods.length) setSelectedMethodId(paymentMethods[0].id);
-    else if (walletBalance > 0) setSelectedMethodId('wallet');
-    else if (isDuitNowEnabled) setSelectedMethodId('duitnow');
-  }, [paymentMethods, selectedMethodId, walletBalance, isDuitNowEnabled]);
 
   useEffect(() => {
     setHistoryPage(1);
@@ -359,7 +325,7 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
 
       setBillingHistory((data || []).map((record: any) => {
         const provider = String(record.created_by || record.type || '').toLowerCase();
-        const paymentMethod = provider === 'wallet'
+        const paymentMethod = provider === 'toyyibpay' ? 'ToyyibPay' : provider === 'wallet'
           ? 'Wallet'
           : provider === 'duitnow'
             ? 'DuitNow'
@@ -401,20 +367,6 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
     }
   };
 
-  const fetchPaymentMethods = async () => {
-    if (!subscription?.stripe_customer_id) return;
-    setIsLoadingPayments(true);
-    try {
-      const res = await fetch(`/api/stripe/billing?action=payment-methods&customerId=${encodeURIComponent(subscription.stripe_customer_id)}`);
-      if (res.ok) {
-        const data = await res.json();
-        setPaymentMethods(data.methods || []);
-      }
-    } catch { /* silent */ } finally {
-      setIsLoadingPayments(false);
-    }
-  };
-
   const handleToggleAutoRenew = async () => {
     if (!subscription?.stripe_subscription_id) return;
     setIsTogglingAutoRenew(true);
@@ -423,88 +375,17 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          subscriptionId: subscription.stripe_subscription_id,
+          restaurantId, subscriptionId: subscription.stripe_subscription_id,
           cancelAtPeriodEnd: autoRenew,
         }),
       });
       if (res.ok) {
-        setAutoRenew(!autoRenew);
+        setAutoRenew(false);
         onSubscriptionUpdated?.();
       }
-    } catch { /* silent */ } finally {
+      if (!res.ok) toast("Could not turn off auto-renew. Sign in again and retry.", "error");
+    } catch { toast("Could not turn off auto-renew.", "error"); } finally {
       setIsTogglingAutoRenew(false);
-    }
-  };
-
-  const handleSelectCard = async (methodId: string) => {
-    setSelectedMethodId(methodId);
-    setConfirmingDeleteId(null);
-
-    if (!subscription?.stripe_customer_id) return;
-
-    setIsSettingDefaultPaymentMethod(methodId);
-    try {
-      const res = await fetch('/api/stripe/billing?action=set-default-payment-method', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          customerId: subscription.stripe_customer_id,
-          paymentMethodId: methodId,
-          restaurantId,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Failed to update default card.');
-      await fetchPaymentMethods();
-      onSubscriptionUpdated?.();
-      toast('Default card updated for future Stripe payments.', 'success');
-    } catch (err: any) {
-      toast(err.message || 'Failed to update default card.', 'error');
-    } finally {
-      setIsSettingDefaultPaymentMethod(null);
-    }
-  };
-
-  const handleAddCard = async () => {
-    setIsAddingCard(true);
-    try {
-      const res = await fetch('/api/stripe/billing?action=setup-session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ customerId: subscription?.stripe_customer_id, restaurantId }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.url) window.location.href = data.url;
-      } else {
-        toast('Failed to start card setup. Please try again.', 'error');
-      }
-    } catch {
-      toast('Connection error. Please check your internet and try again.', 'error');
-    } finally {
-      setIsAddingCard(false);
-    }
-  };
-
-  const handleDeleteCard = async (methodId: string) => {
-    setIsDeletingCard(methodId);
-    try {
-      const res = await fetch('/api/stripe/billing?action=delete-payment-method', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ paymentMethodId: methodId }),
-      });
-      if (res.ok) {
-        setPaymentMethods(prev => prev.filter(m => m.id !== methodId));
-        setConfirmingDeleteId(null);
-        toast('Card removed successfully.', 'success');
-      } else {
-        toast('Failed to remove card. Please try again.', 'error');
-      }
-    } catch {
-      toast('Connection error. Please check your internet and try again.', 'error');
-    } finally {
-      setIsDeletingCard(null);
     }
   };
 
@@ -512,13 +393,13 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
     setIsRenewing(true);
     setRenewError('');
     try {
-      const action = selectedMethodId === 'wallet' ? 'renew-wallet' : 'renew-direct';
-      const res = await fetch(`/api/stripe/billing?action=${action}`, {
+      const wallet = selectedMethodId === 'wallet';
+      const res = await fetch(wallet ? '/api/stripe/billing?action=renew-wallet' : '/api/toyyibpay?action=create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           restaurantId,
-          paymentMethodId: selectedMethodId && selectedMethodId !== 'wallet' ? selectedMethodId : undefined,
+          planId: currentPlanId, billingInterval: currentPlanInterval || 'monthly', source: 'renew',
         }),
       });
       const data = await res.json();
@@ -526,9 +407,9 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
         setRenewError(data.error || 'Renewal failed. Please try again.');
         return;
       }
-      // Success — close modal, show toast, refresh data
+      if (!wallet) { window.location.assign(data.url); return; }
       setShowRenewConfirm(false);
-      toast(`Plan renewed successfully! New expiry: ${new Date(data.newPeriodEnd).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' })}`, 'success');
+      toast(`Plan renewed successfully! New expiry: ${new Date(data.newPeriodEnd).toLocaleDateString('en-MY', { timeZone:'Asia/Kuala_Lumpur', day: 'numeric', month: 'short', year: 'numeric' })}`, 'success');
       onSubscriptionUpdated?.();
       fetchBillingHistory();
       fetchWalletBalance();
@@ -540,7 +421,7 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
   };
 
   const formatDate = (dateStr: string) => {
-    return new Date(dateStr).toLocaleDateString('en-MY', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    return new Date(dateStr).toLocaleDateString('en-MY', { timeZone:'Asia/Kuala_Lumpur', day: '2-digit', month: '2-digit', year: 'numeric' });
   };
 
   const getStatusBadge = (status: BillingHistory['status']) => {
@@ -576,25 +457,6 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
       return `${days} days remaining`;
     }
     return '';
-  };
-
-  const brandLogo = (brand: string) => {
-    const b = brand.toLowerCase();
-    if (b === 'mastercard') return (
-      <div className="flex items-center justify-center w-10 h-7 rounded bg-gray-900">
-        <span className="text-[8px] font-bold text-white tracking-tight leading-none">Master<br/>Card</span>
-      </div>
-    );
-    if (b === 'visa') return (
-      <div className="flex items-center justify-center w-10 h-7 rounded bg-blue-700">
-        <span className="text-[9px] font-black text-white italic">VISA</span>
-      </div>
-    );
-    return (
-      <div className="flex items-center justify-center w-10 h-7 rounded bg-gray-500">
-        <span className="text-[8px] font-bold text-white">{brand.slice(0, 4)}</span>
-      </div>
-    );
   };
 
   const combinedBillingHistory = useMemo<BillingHistoryRow[]>(() => {
@@ -725,7 +587,7 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
     : '';
 
   const activePlanEndFormatted = activePlanEndDate
-    ? new Date(activePlanEndDate).toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' })
+    ? new Date(activePlanEndDate).toLocaleDateString('en-MY', { timeZone:'Asia/Kuala_Lumpur', day: 'numeric', month: 'short', year: 'numeric' })
     : '';
 
   const activePlanDaysLeft = activePlanEndDate
@@ -823,8 +685,8 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
                     const expiryDate = subscription?.current_period_end || subscription?.trial_end;
                     if (!expiryDate) return null;
                     const d = new Date(expiryDate);
-                    const formatted = d.toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' });
-                    const isExpired = d < new Date();
+                    const formatted = d.toLocaleDateString('en-MY', { timeZone:'Asia/Kuala_Lumpur', day: 'numeric', month: 'short', year: 'numeric' });
+                    const isExpired = d <= new Date();
                     const currentPlanDaysLeft = Math.max(0, Math.ceil((d.getTime() - Date.now()) / (1000 * 60 * 60 * 24)));
                     const renewalStatus = subscription ? getRenewalStatus(subscription) : 'ok';
                     return (
@@ -850,13 +712,13 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
                   <div className="mt-auto flex items-center gap-2 min-h-[34px] flex-wrap">
                     {isCurrent ? (
                       <>
-                        {!isDuitNowEnabled && subscription?.stripe_subscription_id && (
+                        {autoRenew && subscription?.stripe_subscription_id && (
                           <button
                             onClick={handleToggleAutoRenew}
                             disabled={isTogglingAutoRenew}
                             className="w-full md:flex-1 min-w-0 px-2.5 py-2 rounded-lg text-[11px] lg:text-xs font-semibold border border-orange-400 text-orange-500 hover:bg-orange-50 dark:hover:bg-orange-900/10 transition-colors disabled:opacity-50 text-center leading-tight whitespace-normal break-words"
                           >
-                            {isTogglingAutoRenew ? 'Processing...' : autoRenew ? 'Cancel Subscription' : 'Resume Subscription'}
+                            {isTogglingAutoRenew ? 'Processing...' : 'Turn off Stripe auto-renew'}
                           </button>
                         )}
                         <button
@@ -908,44 +770,21 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
           </div>
         </section>
 
-        {/* ── Enable auto renew ── */}
-        <section>
-          <div className="flex items-center justify-between gap-4 mb-1">
-            <h3 className={`text-lg font-bold ${isDuitNowEnabled || selectedMethodId === 'duitnow' ? 'text-gray-400 dark:text-gray-500' : 'text-gray-900 dark:text-white'}`}>Enable auto renew</h3>
-            <button
-              onClick={handleToggleAutoRenew}
-              disabled={isTogglingAutoRenew || !subscription?.stripe_subscription_id || isDuitNowEnabled || selectedMethodId === 'duitnow'}
-              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
-                isDuitNowEnabled || selectedMethodId === 'duitnow'
-                  ? 'bg-gray-300 dark:bg-gray-600 opacity-40 cursor-not-allowed'
-                  : autoRenew ? 'bg-orange-500' : 'bg-gray-300 dark:bg-gray-600'
-              } ${(isTogglingAutoRenew || !subscription?.stripe_subscription_id) && !isDuitNowEnabled && selectedMethodId !== 'duitnow' ? 'opacity-60 cursor-not-allowed' : !isDuitNowEnabled && selectedMethodId !== 'duitnow' ? 'cursor-pointer' : ''}`}
-            >
-              <span className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
-                isDuitNowEnabled || selectedMethodId === 'duitnow' ? 'translate-x-1' : autoRenew ? 'translate-x-6' : 'translate-x-1'
-              }`} />
-            </button>
-          </div>
-          <p className="text-[11px] text-gray-400 leading-relaxed max-w-xl">
-            {isDuitNowEnabled || selectedMethodId === 'duitnow'
-              ? 'Auto-renew is not available with DuitNow. You will need to manually renew each billing cycle by scanning the QR code.'
-              : 'This option, if checked, will renew your productive subscription, if the current plan expires. However, this might prevent you from downgrading.'}
-          </p>
-        </section>
-
         {/* ── Payment Method ── */}
         <section aria-label="Payment methods">
           <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4">Payment Method</h3>
 
-          {isLoadingPayments ? (
-            <div className="flex justify-center py-8"><Loader2 size={20} className="animate-spin text-gray-400" /></div>
-          ) : (
-            <div className={`grid grid-cols-1 items-stretch gap-4 ${!isDuitNowEnabled && paymentMethods.length === 0 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`} onClick={() => setConfirmingDeleteId(null)}>
+          <div className="grid grid-cols-1 items-stretch gap-4 sm:grid-cols-3">
+              <button onClick={() => setSelectedMethodId('toyyibpay')}
+                aria-pressed={selectedMethodId === 'toyyibpay'}
+                className="rounded-xl border-2 p-4 text-left aria-pressed:border-orange-500 dark:text-white">
+                <strong>ToyyibPay</strong>
+                <p className="mt-2 text-sm">Pay once with FPX or card. Renew manually before expiry.</p>
+              </button>
               <div
                 onClick={(e) => {
                   e.stopPropagation();
                   setSelectedMethodId('wallet');
-                  setConfirmingDeleteId(null);
                 }}
                 className={`relative flex min-h-[148px] min-w-0 w-full flex-col rounded-xl border-2 p-4 cursor-pointer transition-all select-none overflow-hidden ${
                   selectedMethodId === 'wallet'
@@ -989,7 +828,6 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
                   onClick={(e) => {
                     e.stopPropagation();
                     setSelectedMethodId('duitnow');
-                    setConfirmingDeleteId(null);
                   }}
                   className={`relative flex min-h-[148px] min-w-0 w-full flex-col rounded-xl border-2 p-4 cursor-pointer transition-all select-none overflow-hidden ${
                     selectedMethodId === 'duitnow'
@@ -1024,105 +862,7 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
                 </div>
               )}
 
-              {paymentMethods.map(method => {
-                const isSelected = method.id === selectedMethodId;
-                const isConfirming = confirmingDeleteId === method.id;
-                return (
-                  <div
-                    key={method.id}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (isConfirming) {
-                        handleDeleteCard(method.id);
-                      } else if (!isSelected) {
-                        handleSelectCard(method.id);
-                      } else {
-                        setConfirmingDeleteId(method.id);
-                      }
-                    }}
-                    className={`relative flex min-h-[148px] min-w-0 w-full flex-col rounded-xl border-2 p-4 cursor-pointer transition-all select-none overflow-hidden ${
-                      isConfirming
-                        ? 'border-red-400 bg-red-50 dark:bg-red-900/20'
-                        : isSelected
-                          ? 'border-orange-400 bg-white dark:bg-gray-800'
-                          : 'border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60'
-                    }`}
-                  >
-                    {/* Checkmark */}
-                    {isSelected && !isConfirming && (
-                      <div className="absolute top-2 right-2 w-6 h-6 rounded-full bg-orange-500 flex items-center justify-center">
-                        <Check size={14} className="text-white" strokeWidth={3} />
-                      </div>
-                    )}
-
-                    {isConfirming && (
-                      <div className="absolute inset-0 rounded-xl bg-red-500/90 flex flex-col items-center justify-center z-10">
-                        {isDeletingCard === method.id ? (
-                          <Loader2 size={20} className="animate-spin text-white" />
-                        ) : (
-                          <>
-                            <p className="text-white text-xs font-bold">Click to delete</p>
-                            <p className="text-white/70 text-[10px] mt-1">Click elsewhere to cancel</p>
-                          </>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Label */}
-                    <p className="text-xs text-gray-500 dark:text-gray-400 font-medium">
-                      Credit / Debit Card
-                    </p>
-
-                    {/* Card visual */}
-                    <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center">
-                        {brandLogo(method.brand)}
-                      </div>
-                      <span className="min-w-0 truncate text-[11px] text-gray-700 dark:text-gray-300 font-mono tracking-[0.14em]">
-                        •••• •••• ••••{method.last4}
-                      </span>
-                    </div>
-                    <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight">
-                      {isSettingDefaultPaymentMethod === method.id
-                        ? 'Updating default card...'
-                        : method.isDefault
-                          ? 'Default card for future Stripe payments.'
-                          : 'Saved card for faster renewals.'}
-                    </p>
-                  </div>
-                );
-              })}
-
-              {/* Add card */}
-              <button
-                onClick={handleAddCard}
-                disabled={isAddingCard}
-                className={`flex min-h-[148px] min-w-0 w-full rounded-xl border-2 transition-all ${paymentMethods.length === 0
-                  ? 'flex-col border-dashed border-gray-300 dark:border-gray-600 p-4 text-left hover:border-orange-400 hover:bg-orange-50 dark:hover:bg-orange-900/10'
-                  : 'items-center justify-center border-dashed border-gray-300 dark:border-gray-600 hover:border-orange-400 hover:bg-orange-50 dark:hover:bg-orange-900/10'
-                }`}
-              >
-                {isAddingCard ? (
-                  <Loader2 size={24} className="animate-spin text-gray-400" />
-                ) : paymentMethods.length === 0 ? (
-                  <>
-                    <p className="text-xs text-gray-500 dark:text-gray-400 font-medium">Debit / Credit Card</p>
-                    <div className="flex flex-1 items-center gap-3">
-                      <div className="w-10 h-10 rounded-full bg-gray-200 dark:bg-gray-700 flex items-center justify-center">
-                        <Plus size={20} className="text-gray-400" />
-                      </div>
-                      <span className="text-sm font-semibold text-gray-700 dark:text-gray-300">Add card</span>
-                    </div>
-                    <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-tight">Add a card to enable faster payments and auto-renew.</p>
-                  </>
-                ) : (
-                  <div className="w-12 h-12 rounded-full bg-gray-200 dark:bg-gray-700 flex items-center justify-center">
-                    <Plus size={22} className="text-gray-400" />
-                  </div>
-                )}
-              </button>
             </div>
-          )}
         </section>
 
         {/* ── Billing History ── */}
@@ -1344,11 +1084,10 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
       {/* ── Renew Confirmation Modal ── */}
       {showRenewConfirm && (() => {
         const plan = PRICING_PLANS.find(p => p.id === currentPlanId);
-        const isAnnual = subscription?.billing_interval === 'annual';
+        const isAnnual = currentPlanInterval === 'annual';
         const price = plan ? (isAnnual ? plan.annualPrice : plan.price) : 0;
         const totalAmount = isAnnual ? price * 12 : price;
         const intervalLabel = isAnnual ? 'Annually' : 'Monthly';
-        const selectedCard = paymentMethods.find(m => m.id === selectedMethodId);
         const usingWallet = selectedMethodId === 'wallet';
         const walletRemaining = walletBalance - totalAmount;
         return renderBodyModal(
@@ -1391,14 +1130,10 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
                     </div>
                   </>
                 )}
-                {selectedCard && (
-                  <div className="flex justify-between text-sm">
-                    <span className="text-gray-500 dark:text-gray-400">Card</span>
-                    <span className="font-semibold text-gray-900 dark:text-white">
-                      {selectedCard.brand.toUpperCase()} •••• {selectedCard.last4}
-                    </span>
-                  </div>
-                )}
+                <div className="flex justify-between text-sm">
+                  <span>Estimated new expiry (MYT)</span>
+                  <strong>{calculateNextSubscriptionPeriod(subscription?.current_period_end || subscription?.trial_end, isAnnual).periodEnd.toLocaleString('en-MY', {timeZone:'Asia/Kuala_Lumpur'})}</strong>
+                </div>
                 <div className="flex justify-between text-sm">
                   <span className="text-gray-500 dark:text-gray-400">Extends from</span>
                   <span className="font-semibold text-gray-900 dark:text-white">
@@ -1407,7 +1142,7 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
                       if (!expiryDate) return 'Today';
                       const d = new Date(expiryDate);
                       return d > new Date()
-                        ? d.toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' })
+                        ? d.toLocaleDateString('en-MY', { timeZone:'Asia/Kuala_Lumpur', day: 'numeric', month: 'short', year: 'numeric' })
                         : 'Today';
                     })()}
                   </span>
@@ -1433,7 +1168,7 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
                 </button>
                 <button
                   onClick={handleRenew}
-                  disabled={isRenewing || (!usingWallet && paymentMethods.length === 0) || (usingWallet && walletBalance < totalAmount)}
+                  disabled={isRenewing || (usingWallet && walletBalance < totalAmount)}
                   className="flex-1 py-2.5 rounded-xl text-sm font-bold bg-orange-500 text-white hover:bg-orange-600 transition-colors disabled:opacity-50 flex items-center justify-center gap-2"
                 >
                   {isRenewing ? (
@@ -1444,9 +1179,6 @@ const BillingPage: React.FC<Props> = ({ restaurantId, subscription, onUpgradeCli
                 </button>
               </div>
 
-              {!usingWallet && paymentMethods.length === 0 && (
-                <p className="text-xs text-red-500 mt-3 text-center">No payment method found. Please add a card first.</p>
-              )}
               {usingWallet && walletBalance < totalAmount && (
                 <p className="text-xs text-red-500 mt-3 text-center">Insufficient wallet balance. Top up your wallet first.</p>
               )}

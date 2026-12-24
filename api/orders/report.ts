@@ -1,5 +1,6 @@
+import { isSubscriptionLockDue } from '../../lib/subscriptionAccess.js';
 import { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient } from '@supabase/supabase-js';
+import { createClient } from '../../lib/serverDatabase.js';
 import {
   buildAdminDashboardAnalyticsFallback,
   isDashboardRpcUnavailable,
@@ -8,7 +9,7 @@ import { REPORT_HISTORY_LIMITS } from '../../lib/pricingPlans.js';
 
 const supabaseUrl = 'https://anknjpuiklglykguneax.supabase.co';
 const supabaseAnonKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFua25qcHVpa2xnbHlrZ3VuZWF4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5ODkwNTAsImV4cCI6MjA4NzU2NTA1MH0.DUMHeKg0v-1oI9nLT-nZP9cg1eYPI0R4fRNBzE9K2MI';
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
+const supabase = createClient(process.env.SUPABASE_URL || supabaseUrl, process.env.SUPABASE_ANON_KEY || supabaseAnonKey);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const getServiceClient = () => {
@@ -159,13 +160,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(400).json({ error: 'Report date ranges are limited to 366 days' });
     }
 
-    if (exportMode === 'true' && normalizedRestaurantId && startTimestamp !== null) {
+    if (exportMode === 'true' && normalizedRestaurantId) {
+      if (startTimestamp === null) return res.status(400).json({error:'Export start date required.'});
       const { data: subscription, error: subscriptionError } = await supabase
         .from('subscriptions')
-        .select('plan_id')
+        .select('plan_id,status,current_period_end,trial_end,access_locked,access_lock_at')
         .eq('restaurant_id', normalizedRestaurantId)
         .maybeSingle();
       if (subscriptionError) throw subscriptionError;
+      if (!subscription || isSubscriptionLockDue(subscription)) return res.status(403).json({ error: 'Active subscription required for export.' });
       const planId: keyof typeof REPORT_HISTORY_LIMITS = subscription?.plan_id === 'pro' || subscription?.plan_id === 'pro_plus'
         ? subscription.plan_id
         : 'basic';

@@ -1,3 +1,4 @@
+import { cacheKey } from './lib/browserDatabaseMode';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { User, Role, Restaurant, Order, OrderStatus, CartItem, MenuItem, Area, ReportFilters, ReportResponse, AdminDashboardAnalytics, QS_DEFAULT_HUB, Subscription, KitchenDepartment, OrderSource, CashierShift, IngredientItem, EReceiptIssue } from './src/types';
 import type { FirstTimeSetupValues } from './pages/FirstTimeSetupPage';
@@ -63,7 +64,7 @@ const generateDefaultOrderCode = (restaurantName: string): string => {
 const BACK_OFFICE_DEVICE_MESSAGE = 'Back Office can only be accessed through a tablet, laptop, or desktop.';
 const BACK_OFFICE_ROLES: Role[] = ['VENDOR', 'ADMIN', 'HR'];
 const BACK_OFFICE_ONLY_ROLES: Role[] = ['HR'];
-const SUBSCRIPTION_CACHE_KEY = 'qs_cache_subscriptions';
+const SUBSCRIPTION_CACHE_KEY = cacheKey('qs_cache_subscriptions');
 const SUBSCRIPTION_CHANGE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const LIVE_ORDER_POLL_INTERVAL_MS = 15 * 1000;
 const LIVE_ORDER_POLLING_ROLES: Role[] = ['VENDOR', 'CASHIER', 'KITCHEN', 'ORDER_TAKER'];
@@ -101,7 +102,7 @@ const QuickServeLoader = ({ label = 'Syncing Hub' }: { label?: string }) => (
 
 const getStoredRole = (): Role | null => {
   try {
-    const savedUser = localStorage.getItem('qs_user');
+    const savedUser = localStorage.getItem(cacheKey('qs_user'));
     if (savedUser) {
       const parsed = JSON.parse(savedUser) as Partial<User>;
       if (parsed.role) return parsed.role;
@@ -308,14 +309,14 @@ const App: React.FC = () => {
   // --- HYDRATED STATE ---
   const [allUsers, setAllUsers] = useState<User[]>(() => {
     try {
-      const saved = localStorage.getItem('qs_cache_users');
+      const saved = localStorage.getItem(cacheKey('qs_cache_users'));
       return saved ? JSON.parse(saved) : [];
     } catch { return []; }
   });
   
   const [restaurants, setRestaurants] = useState<Restaurant[]>(() => {
     try {
-      const saved = localStorage.getItem('qs_cache_restaurants');
+      const saved = localStorage.getItem(cacheKey('qs_cache_restaurants'));
       let res: Restaurant[] = saved ? JSON.parse(saved) : [];
       // Merge with local settings and expand any compressed delta from DB.
       return res.map(r => {
@@ -332,14 +333,14 @@ const App: React.FC = () => {
   
   const [orders, setOrders] = useState<Order[]>(() => {
     try {
-      const saved = localStorage.getItem('qs_cache_orders');
+      const saved = localStorage.getItem(cacheKey('qs_cache_orders'));
       return saved ? JSON.parse(saved) : [];
     } catch { return []; }
   });
   
   const [locations, setLocations] = useState<Area[]>(() => {
     try {
-      const saved = localStorage.getItem('qs_cache_locations');
+      const saved = localStorage.getItem(cacheKey('qs_cache_locations'));
       return saved ? JSON.parse(saved) : [];
     } catch { return []; }
   });
@@ -378,14 +379,14 @@ const App: React.FC = () => {
   const [isLoading, setIsLoading] = useState(() => {
     try {
       const params = new URLSearchParams(window.location.search);
-      const savedView = localStorage.getItem('qs_view');
+      const savedView = localStorage.getItem(cacheKey('qs_view'));
       const publicPathView = getPublicViewFromLocation();
       // If marketing, we don't need to load anything initially
       if (publicPathView || params.get('shop') || params.get('help')) return false;
       if (!savedView && !params.get('loc')) return false;
 
-      const hasRes = localStorage.getItem('qs_cache_restaurants');
-      const hasLoc = localStorage.getItem('qs_cache_locations');
+      const hasRes = localStorage.getItem(cacheKey('qs_cache_restaurants'));
+      const hasLoc = localStorage.getItem(cacheKey('qs_cache_locations'));
       return !(hasRes && hasLoc);
     } catch { return true; }
   });
@@ -416,7 +417,7 @@ const App: React.FC = () => {
   
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     try {
-      const saved = localStorage.getItem('qs_user');
+      const saved = localStorage.getItem(cacheKey('qs_user'));
       return saved ? JSON.parse(saved) : null;
     } catch (e) { return null; }
   });
@@ -598,7 +599,7 @@ const App: React.FC = () => {
 
   const [onlineShopSlug, setOnlineShopSlug] = useState<string | null>(null);
   const [view, setView] = useState<AppView>(() => {
-    const savedView = localStorage.getItem('qs_view') as any;
+    const savedView = localStorage.getItem(cacheKey('qs_view')) as any;
     const storedRole = getStoredRole();
     const publicPathView = getPublicViewFromLocation();
     
@@ -649,9 +650,9 @@ const App: React.FC = () => {
     setCurrentUser(user);
     setCurrentRole(user.role);
     setView(targetView);
-    localStorage.setItem('qs_user', JSON.stringify(user));
+    localStorage.setItem(cacheKey('qs_user'), JSON.stringify(user));
     localStorage.setItem('qs_role', user.role);
-    localStorage.setItem('qs_view', targetView);
+    localStorage.setItem(cacheKey('qs_view'), targetView);
     precacheBasicPwaShell();
   }, []);
 
@@ -680,14 +681,14 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!currentUser) return;
     if (view === 'APP' || view === 'BACK_OFFICE') {
-      localStorage.setItem('qs_view', view);
+      localStorage.setItem(cacheKey('qs_view'), view);
     }
   }, [currentUser, view]);
 
   useEffect(() => {
     if (!isBackOfficeOnlyRole(currentUser?.role) || view === 'BACK_OFFICE') return;
     setView('BACK_OFFICE');
-    localStorage.setItem('qs_view', 'BACK_OFFICE');
+    localStorage.setItem(cacheKey('qs_view'), 'BACK_OFFICE');
   }, [currentUser?.role, view]);
 
   useEffect(() => {
@@ -707,9 +708,9 @@ const App: React.FC = () => {
       if (stripeRedirect.source === 'upgrade') {
         const syncAfterCheckout = async () => {
           if (stripeRedirect.checkoutSessionId) {
-            toast('Payment successful. Finalizing plan update...', 'info');
+            toast('Verifying payment for plan update...', 'info');
             try {
-              const res = await fetch('/api/stripe/confirm-checkout', {
+              const res = await fetch(stripeRedirect.checkoutSessionId.startsWith('tp_') ? '/api/toyyibpay?action=confirm' : '/api/stripe/confirm-checkout', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ checkoutSessionId: stripeRedirect.checkoutSessionId }),
@@ -729,16 +730,16 @@ const App: React.FC = () => {
 
           // Fallback path when no session id is present or confirmation fails.
           await refreshPlanState();
-          toast('Payment received. Plan sync may take a few seconds to appear.', 'warning');
+          toast('Payment not confirmed. Check your history before retrying.', 'warning');
         };
 
         syncAfterCheckout();
       } else if (stripeRedirect.source === 'wallet_topup') {
         const confirmWalletTopup = async () => {
           if (stripeRedirect.checkoutSessionId) {
-            toast('Payment successful. Finalizing wallet top up...', 'info');
+            toast('Verifying payment for wallet top up...', 'info');
             try {
-              const res = await fetch('/api/stripe/confirm-checkout', {
+              const res = await fetch(stripeRedirect.checkoutSessionId.startsWith('tp_') ? '/api/toyyibpay?action=confirm' : '/api/stripe/confirm-checkout', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ checkoutSessionId: stripeRedirect.checkoutSessionId }),
@@ -758,7 +759,7 @@ const App: React.FC = () => {
             }
           }
 
-          toast('Payment received. Wallet balance sync may take a few seconds to appear.', 'warning');
+          toast('Payment not confirmed. Check your history before retrying.', 'warning');
         };
 
         confirmWalletTopup();
@@ -768,7 +769,7 @@ const App: React.FC = () => {
           if (stripeRedirect.checkoutSessionId) {
             toast('Activating your account...', 'info');
             try {
-              const res = await fetch('/api/stripe/confirm-checkout', {
+              const res = await fetch(stripeRedirect.checkoutSessionId.startsWith('tp_') ? '/api/toyyibpay?action=confirm' : '/api/stripe/confirm-checkout', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ checkoutSessionId: stripeRedirect.checkoutSessionId, includeUser: true }),
@@ -1122,7 +1123,7 @@ const App: React.FC = () => {
         kitchenCategories: u.kitchen_categories || undefined,
       }));
       setAllUsers(mapped);
-      persistCache('qs_cache_users', mapped);
+      persistCache(cacheKey('qs_cache_users'), mapped);
     }
   }, [currentRole]);
 
@@ -1135,7 +1136,7 @@ const App: React.FC = () => {
         id: l.id, name: l.name, city: l.city, state: l.state, code: l.code, isActive: l.is_active ?? true
       }));
       setLocations(mapped);
-      persistCache('qs_cache_locations', mapped);
+      persistCache(cacheKey('qs_cache_locations'), mapped);
     }
   }, []);
 
@@ -1239,7 +1240,7 @@ const App: React.FC = () => {
         })
       }));
       setRestaurants(formatted);
-      persistCache('qs_cache_restaurants', formatted);
+      persistCache(cacheKey('qs_cache_restaurants'), formatted);
       if (currentUser?.restaurantId && formatted.some(restaurant => restaurant.id === currentUser.restaurantId)) {
         setHydratedRestaurantSettingsId(currentUser.restaurantId);
       }
@@ -1259,6 +1260,7 @@ const App: React.FC = () => {
     if (!error && data) {
       setVendorSubscriptions(prev => {
         const map: Record<string, Subscription> = currentRole !== 'ADMIN' && currentUser?.restaurantId ? { ...prev } : {};
+        if (currentUser?.restaurantId && !data.length) delete map[currentUser.restaurantId];
         data.forEach((s: any) => { map[s.restaurant_id] = s; });
         return map;
       });
@@ -1434,7 +1436,7 @@ const App: React.FC = () => {
             mapped.forEach(order => rememberKnownOrderId(order.restaurantId, order.id));
           }
 
-          persistCache('qs_cache_orders', mapped);
+          persistCache(cacheKey('qs_cache_orders'), mapped);
           return mapped;
         });
       }
@@ -1447,7 +1449,7 @@ const App: React.FC = () => {
 
   const fetchNewOrders = useCallback(async () => {
     if (isFetchingRef.current) return;
-    const savedUser = localStorage.getItem('qs_user');
+    const savedUser = localStorage.getItem(cacheKey('qs_user'));
     if (!savedUser) return;
     const user = JSON.parse(savedUser);
     if (!LIVE_ORDER_POLLING_ROLES.includes(user.role) || !user.restaurantId) return;
@@ -1492,7 +1494,7 @@ const App: React.FC = () => {
           const filteredNew = newMapped.filter(n => !prev.some(p => p.id === n.id));
           if (filteredNew.length === 0) return prev;
           const updated = [...filteredNew, ...prev].slice(0, 200);
-          persistCache('qs_cache_orders', updated);
+          persistCache(cacheKey('qs_cache_orders'), updated);
           filteredNew.forEach(order => rememberKnownOrderId(order.restaurantId, order.id));
           
           const maxTs = Math.max(...updated.map(o => o.timestamp));
@@ -1558,7 +1560,7 @@ const App: React.FC = () => {
                 }
               });
               const merged = Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp).slice(0, 200);
-              persistCache('qs_cache_orders', merged);
+              persistCache(cacheKey('qs_cache_orders'), merged);
               return merged;
             });
             setLastSyncTime(new Date());
@@ -1592,7 +1594,7 @@ const App: React.FC = () => {
       // Online shop — no table needed, show the public shop page
       setOnlineShopSlug(restaurantSlug);
       setView('ONLINE_SHOP');
-      window.history.replaceState({}, '', window.location.pathname);
+      if (!params.has('shop_bill')) window.history.replaceState({}, '', window.location.pathname);
       return;
     }
     if (restaurantSlug && table) {
@@ -1605,7 +1607,7 @@ const App: React.FC = () => {
       setCurrentRole('CUSTOMER');
       setView('APP');
       localStorage.setItem('qs_role', 'CUSTOMER');
-      localStorage.setItem('qs_view', 'APP');
+      localStorage.setItem(cacheKey('qs_view'), 'APP');
       localStorage.setItem('qs_session_restaurant_slug', restaurantSlug);
       localStorage.setItem('qs_session_table', table);
       localStorage.removeItem('qs_session_restaurant_id');
@@ -1621,7 +1623,7 @@ const App: React.FC = () => {
       setCurrentRole('CUSTOMER');
       setView('APP');
       localStorage.setItem('qs_role', 'CUSTOMER');
-      localStorage.setItem('qs_view', 'APP');
+      localStorage.setItem(cacheKey('qs_view'), 'APP');
       localStorage.setItem('qs_session_restaurant_id', restaurantId);
       localStorage.setItem('qs_session_table', table);
       localStorage.removeItem('qs_session_restaurant_slug');
@@ -1636,7 +1638,7 @@ const App: React.FC = () => {
       setCurrentRole('CUSTOMER');
       setView('APP');
       localStorage.setItem('qs_role', 'CUSTOMER');
-      localStorage.setItem('qs_view', 'APP');
+      localStorage.setItem(cacheKey('qs_view'), 'APP');
       localStorage.setItem('qs_session_location', loc);
       localStorage.setItem('qs_session_table', table);
       localStorage.removeItem('qs_session_restaurant_id');
@@ -1775,7 +1777,7 @@ const App: React.FC = () => {
         setOrders(prev => {
           if (prev.some(existing => existing.id === mappedOrder.id)) return prev;
           const updated = [mappedOrder, ...prev].slice(0, 200);
-          persistCache('qs_cache_orders', updated);
+          persistCache(cacheKey('qs_cache_orders'), updated);
           rememberKnownOrderId(mappedOrder.restaurantId, mappedOrder.id);
           if (mappedOrder.timestamp > lastOrderTimestampRef.current) {
             lastOrderTimestampRef.current = mappedOrder.timestamp;
@@ -1863,11 +1865,11 @@ const App: React.FC = () => {
             const prepended = [mappedOrder, ...updated].slice(0, 200);
             rememberKnownOrderId(mappedOrder.restaurantId, mappedOrder.id);
             if (mappedOrder.timestamp > lastOrderTimestampRef.current) lastOrderTimestampRef.current = mappedOrder.timestamp;
-            persistCache('qs_cache_orders', prepended);
+            persistCache(cacheKey('qs_cache_orders'), prepended);
             return prepended;
           }
 
-          persistCache('qs_cache_orders', updated);
+          persistCache(cacheKey('qs_cache_orders'), updated);
           return updated;
         });
         setLastSyncTime(new Date());
@@ -1902,7 +1904,7 @@ const App: React.FC = () => {
             kitchenEnabled: res.kitchen_enabled === true,
             kitchenDivisions: normalizeKitchenDepartments(res.kitchen_divisions),
           } : r);
-          persistCache('qs_cache_restaurants', updated);
+          persistCache(cacheKey('qs_cache_restaurants'), updated);
           return updated;
         });
         setLastSyncTime(new Date());
@@ -1977,7 +1979,7 @@ const App: React.FC = () => {
         const merged = Array.from(byId.values())
           .sort((a, b) => b.timestamp - a.timestamp)
           .slice(0, 200);
-        persistCache('qs_cache_orders', merged);
+        persistCache(cacheKey('qs_cache_orders'), merged);
         return merged;
       });
       setLastSyncTime(new Date());
@@ -2086,7 +2088,7 @@ const App: React.FC = () => {
           isActive: row.is_active ?? previous.isActive,
           kitchenCategories: Array.isArray(row.kitchen_categories) ? row.kitchen_categories : undefined,
         };
-        localStorage.setItem('qs_user', JSON.stringify(updated));
+        localStorage.setItem(cacheKey('qs_user'), JSON.stringify(updated));
         return updated;
       });
     };
@@ -2118,7 +2120,7 @@ const App: React.FC = () => {
     setCurrentRole('CUSTOMER');
     setView('APP');
     localStorage.setItem('qs_role', 'CUSTOMER');
-    localStorage.setItem('qs_view', 'APP');
+    localStorage.setItem(cacheKey('qs_view'), 'APP');
     localStorage.setItem('qs_session_location', locationName);
     localStorage.setItem('qs_session_table', tableNo);
   };
@@ -2294,6 +2296,7 @@ const App: React.FC = () => {
   };
 
   const handleLogout = () => {
+    void fetch('/api/toyyibpay?action=logout', {method:'POST'}).catch(() => {});
     setShowLogoutConfirm(false);
     setActiveShift(null);
     setCurrentUser(null); 
@@ -2303,17 +2306,17 @@ const App: React.FC = () => {
     setSessionRestaurantId(null);
     setSessionRestaurantSlug(null);
     setView('MARKETING'); 
-    localStorage.removeItem('qs_user');
+    localStorage.removeItem(cacheKey('qs_user'));
     localStorage.removeItem('qs_role');
-    localStorage.removeItem('qs_view');
+    localStorage.removeItem(cacheKey('qs_view'));
     localStorage.removeItem('qs_session_location');
     localStorage.removeItem('qs_session_table');
     localStorage.removeItem('qs_session_restaurant_id');
     localStorage.removeItem('qs_session_restaurant_slug');
-    localStorage.removeItem('qs_cache_users');
-    localStorage.removeItem('qs_cache_restaurants');
-    localStorage.removeItem('qs_cache_orders');
-    localStorage.removeItem('qs_cache_locations');
+    localStorage.removeItem(cacheKey('qs_cache_users'));
+    localStorage.removeItem(cacheKey('qs_cache_restaurants'));
+    localStorage.removeItem(cacheKey('qs_cache_orders'));
+    localStorage.removeItem(cacheKey('qs_cache_locations'));
   };
 
   const handleClearSession = () => {
@@ -2326,7 +2329,7 @@ const App: React.FC = () => {
     localStorage.removeItem('qs_session_restaurant_id');
     localStorage.removeItem('qs_session_restaurant_slug');
     localStorage.removeItem('qs_role');
-    localStorage.removeItem('qs_view');
+    localStorage.removeItem(cacheKey('qs_view'));
     setCurrentRole(null);
     setView('MARKETING');
   };
@@ -2715,7 +2718,7 @@ const App: React.FC = () => {
         ...(remark !== undefined ? { remark } : {}),
         ...(updateNote !== undefined ? { rejectionNote: updateNote } : {}),
       } : o);
-      persistCache('qs_cache_orders', updated);
+      persistCache(cacheKey('qs_cache_orders'), updated);
       return updated;
     });
   };
@@ -3353,12 +3356,12 @@ const App: React.FC = () => {
         let locationSource = locations;
         if (restaurantSource.length === 0) {
           try {
-            restaurantSource = JSON.parse(localStorage.getItem('qs_cache_restaurants') || '[]');
+            restaurantSource = JSON.parse(localStorage.getItem(cacheKey('qs_cache_restaurants')) || '[]');
           } catch { restaurantSource = []; }
         }
         if (locationSource.length === 0) {
           try {
-            locationSource = JSON.parse(localStorage.getItem('qs_cache_locations') || '[]');
+            locationSource = JSON.parse(localStorage.getItem(cacheKey('qs_cache_locations')) || '[]');
           } catch { locationSource = []; }
         }
 
@@ -3677,6 +3680,10 @@ const App: React.FC = () => {
 
   const placeTablesideOrder = async (orderData: { items: CartItem[]; total: number; tableNumber: string; remark: string; orderSource: OrderSource }) => {
     if (orderData.items.length === 0 || !currentUser?.restaurantId) return;
+    const plan = vendorSubscriptions[currentUser.restaurantId];
+    if (isSubscriptionAccessLocked(plan) || !['pro','pro_plus'].includes(plan?.plan_id)) {
+      throw new Error('Tableside orders require an active Pro or Pro Plus plan.');
+    }
     const res = restaurants.find(r => r.id === currentUser.restaurantId);
     const routingRestaurant = await getFreshRestaurantForOrderRouting(currentUser.restaurantId, res);
     const code = resolveOrderCode(res, locations);
@@ -3741,7 +3748,7 @@ const App: React.FC = () => {
 
     setOrders(prev => {
       const updated = [newOrder, ...prev].slice(0, 200);
-      persistCache('qs_cache_orders', updated);
+      persistCache(cacheKey('qs_cache_orders'), updated);
       return updated;
     });
 
@@ -3786,7 +3793,7 @@ const App: React.FC = () => {
           },
         };
       });
-      persistCache('qs_cache_restaurants', updated);
+      persistCache(cacheKey('qs_cache_restaurants'), updated);
       return updated;
     });
   }, []);
@@ -3840,7 +3847,7 @@ const App: React.FC = () => {
       const updated = prev.map(restaurant => restaurant.id === currentUser.restaurantId
         ? { ...restaurant, name: values.businessName, logo: logoUrl, settings }
         : restaurant);
-      persistCache('qs_cache_restaurants', updated);
+      persistCache(cacheKey('qs_cache_restaurants'), updated);
       return updated;
     });
     setShowTemporaryFirstTimeSetup(false);
@@ -3900,7 +3907,7 @@ const App: React.FC = () => {
     localStorage.setItem(`qs_kitchen_divisions_${restaurantId}`, JSON.stringify(divisions));
     setRestaurants(prev => {
       const updated = prev.map(r => r.id === restaurantId ? { ...r, kitchenDivisions: divisions } : r);
-      persistCache('qs_cache_restaurants', updated);
+      persistCache(cacheKey('qs_cache_restaurants'), updated);
       return updated;
     });
     return true;

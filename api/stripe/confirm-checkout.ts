@@ -1,11 +1,11 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import Stripe from 'stripe';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, isUat } from '../../lib/serverDatabase.js';
 import { calculateNextSubscriptionPeriod } from '../../lib/subscriptionPeriod.js';
 import { upsertSubscriptionPayment } from '../../lib/subscriptionPayments.js';
 import { ensureAdminShopQuotationForSession } from '../../lib/adminShopOrders.js';
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || '');
+const stripe = isUat() ? null : new Stripe(process.env.STRIPE_SECRET_KEY || '');
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_KEY || '';
 
 const supabase = createClient(
@@ -95,6 +95,7 @@ async function recordStripeBillingIncome(input: {
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
+  if (!stripe) return res.status(404).end();
   if (!supabaseServiceKey) {
     return res.status(500).json({ error: 'SUPABASE_SERVICE_KEY is not configured.' });
   }
@@ -182,6 +183,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         balance,
       });
     }
+
+    const { data: converted, error: lookupError } = await supabase.from('toyyibpay_bills')
+      .select('id').eq('restaurant_id',restaurantId).eq('kind','subscription').not('paid_at','is',null).limit(1);
+    if (lookupError) throw lookupError;
+    if (converted?.length) return res.status(409).json({error:'This account has moved to ToyyibPay.'});
 
     if (session.mode === 'subscription' && session.subscription) {
       const subscription = typeof session.subscription === 'string'

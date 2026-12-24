@@ -1,3 +1,4 @@
+import { cacheKey } from './browserDatabaseMode';
 // lib/sharedSettings.ts
 // Lightweight utility for syncing settings across users via the restaurants.settings JSONB column.
 // No new tables or extra queries — piggybacks on the already-fetched restaurant data.
@@ -151,7 +152,7 @@ const POS_OWNED_KEYS = new Set([
 /** Look up a restaurant's name from the localStorage cache (used inside async helpers). */
 function getRestaurantNameFromCache(restaurantId: string): string {
   try {
-    const cached = localStorage.getItem('qs_cache_restaurants');
+    const cached = localStorage.getItem(cacheKey('qs_cache_restaurants'));
     if (!cached) return '';
     const list: Array<{ id: string; name: string }> = JSON.parse(cached);
     return list.find(r => r.id === restaurantId)?.name ?? '';

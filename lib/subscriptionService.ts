@@ -31,7 +31,7 @@ export async function getSubscription(restaurantId: string): Promise<Subscriptio
 
 export function isTrialActive(sub: Subscription, now: Date = new Date()): boolean {
   if (sub.status !== 'trialing') return false;
-  return new Date(sub.trial_end) > now;
+  return !isSubscriptionLockDue(sub, now);
 }
 
 /**
@@ -51,8 +51,7 @@ export function daysUntilExpiry(sub: Subscription, now: Date = new Date()): numb
 }
 
 export function getSubscriptionAccessLockState(sub: Subscription | null | undefined, now: Date = new Date()): SubscriptionAccessLockState {
-  if (!sub) return 'active';
-  if (sub.access_locked === true) return 'locked';
+  if (!sub) return 'locked';
   if (isSubscriptionLockDue(sub, now)) return 'locked';
 
   const lockAt = sub.access_lock_at ? new Date(sub.access_lock_at) : null;
@@ -69,10 +68,6 @@ export function isSubscriptionAccessLocked(sub: Subscription | null | undefined,
  */
 export function getRenewalStatus(sub: Subscription, now: Date = new Date()): RenewalStatus {
   if (isSubscriptionAccessLocked(sub, now)) return 'blocked';
-
-  // Canceled / unpaid subscriptions are always blocked
-  if (sub.status === 'canceled' || sub.status === 'unpaid') return 'blocked';
-  if (sub.status === 'pending_payment') return 'blocked';
 
   // past_due = Stripe auto-charge failed — always show urgent regardless of auto-renew
   if (sub.status === 'past_due') return 'urgent';
@@ -93,19 +88,7 @@ export function getRenewalStatus(sub: Subscription, now: Date = new Date()): Ren
  * Accounts for current_period_end on paid plans.
  */
 export function isSubscriptionActive(sub: Subscription, now: Date = new Date()): boolean {
-  if (isSubscriptionAccessLocked(sub, now)) return false;
-
-  if (sub.status === 'canceled' || sub.status === 'unpaid' || sub.status === 'pending_payment') return false;
-  if (sub.status === 'trialing') return isTrialActive(sub, now);
-
-  const lockAt = sub.access_lock_at ? new Date(sub.access_lock_at) : null;
-  if (lockAt && !Number.isNaN(lockAt.getTime()) && lockAt > now) return true;
-
-  // For active / past_due statuses, access ends at the stored expiry.
-  const end = getSubscriptionEndDate(sub);
-  if (!end) return sub.status === 'active';
-
-  return end > now;
+  return !isSubscriptionAccessLocked(sub, now);
 }
 
 export function isPendingPayment(sub: Subscription): boolean {

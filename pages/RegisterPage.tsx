@@ -57,7 +57,7 @@ const RegisterPage: React.FC<Props> = ({ onBack, onRegisterSuccess, onLoginClick
           phone,
           username,
           password,
-          planId: selectedPlan,
+          planId: selectedPlan, billingInterval: billingCycle,
         }),
       });
 
@@ -67,25 +67,6 @@ const RegisterPage: React.FC<Props> = ({ onBack, onRegisterSuccess, onLoginClick
         return;
       }
 
-      // Redirect to Stripe Checkout to save card and start trial
-      const checkoutRes = await fetch('/api/stripe/create-checkout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          restaurantId: data.restaurantId,
-          planId: selectedPlan,
-          mode: 'subscription',
-        }),
-      });
-
-      const checkoutData = await checkoutRes.json();
-      if (checkoutRes.ok && checkoutData.url) {
-        window.location.href = checkoutData.url;
-        return;
-      }
-
-      // If Stripe checkout creation fails, inform user
-      setError('Could not start card setup. Please try logging in and upgrading from your dashboard.');
       onRegisterSuccess();
     } catch {
       setError('Connection error. Please try again later.');
@@ -400,7 +381,7 @@ const RegisterPage: React.FC<Props> = ({ onBack, onRegisterSuccess, onLoginClick
           </form>
 
           <p className="text-center text-gray-400 text-[10px] font-medium mt-3">
-            By registering, you agree to our Terms of Service. You'll be redirected to securely save your card — no charge until your {TRIAL_DAYS}-day trial ends.
+            By registering, you agree to our Terms of Service. Your {TRIAL_DAYS}-day trial starts now. Renew manually with ToyyibPay before it ends.
           </p>
         </div>
 

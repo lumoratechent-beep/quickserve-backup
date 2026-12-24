@@ -1,7 +1,8 @@
+import { billingAdmin } from '../../lib/billingSession.js';
 // Vercel serverless function: /api/stripe/income
 // Admin-only endpoint to fetch subscription income from billing_records
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient } from '@supabase/supabase-js';
+import { createClient } from '../../lib/serverDatabase.js';
 
 const supabase = createClient(
   process.env.SUPABASE_URL || 'https://anknjpuiklglykguneax.supabase.co',
@@ -16,6 +17,7 @@ const PLAN_LABELS: Record<string, string> = {
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
+    if (!await billingAdmin(supabase, req.headers.cookie)) return res.status(403).json({error:'Sign in again as administrator.'});
     if (req.method === 'DELETE') {
       const rawId = Array.isArray(req.query.id) ? req.query.id[0] : req.query.id;
       const billingRecordId = rawId?.startsWith('br_') ? rawId.slice(3) : rawId;

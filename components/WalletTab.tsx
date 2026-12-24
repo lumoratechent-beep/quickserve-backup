@@ -47,16 +47,6 @@ interface Props {
   subscription?: Subscription | null;
 }
 
-interface SavedCard {
-  id: string;
-  brand: string;
-  last4: string;
-  expMonth: number;
-  expYear: number;
-  isDefault: boolean;
-  type: string;
-}
-
 const DEFAULT_QR_SRC = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent('https://www.duitnow.my/qr/quickserve-wallet')}`;
 
 const HISTORY_VISIBLE_CASHOUT_STATUSES = new Set(['pending', 'approved', 'rejected']);
@@ -82,10 +72,6 @@ const WalletTab: React.FC<Props> = ({ restaurant, subscription }) => {
   const [depositMethod, setDepositMethod] = useState<'card' | 'qr'>('card');
   const [depositReference, setDepositReference] = useState('');
   const [isDepositing, setIsDepositing] = useState(false);
-  const [savedCards, setSavedCards] = useState<SavedCard[]>([]);
-  const [loadingCards, setLoadingCards] = useState(false);
-  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
-  const [isAddingCard, setIsAddingCard] = useState(false);
   const [paymentQrImageUrl, setPaymentQrImageUrl] = useState<string | null>(null);
   const [walletSearchQuery, setWalletSearchQuery] = useState('');
   const [walletStatusFilter, setWalletStatusFilter] = useState('ALL');
@@ -107,12 +93,6 @@ const WalletTab: React.FC<Props> = ({ restaurant, subscription }) => {
   useEffect(() => {
     fetchPaymentQrImage();
   }, []);
-
-  useEffect(() => {
-    if (subscription?.stripe_customer_id) {
-      fetchSavedCards(subscription.stripe_customer_id);
-    }
-  }, [subscription?.stripe_customer_id]);
 
   // Wallet function implementations
   const fetchWalletData = async () => {
@@ -151,46 +131,6 @@ const WalletTab: React.FC<Props> = ({ restaurant, subscription }) => {
       setPaymentQrImageUrl(data?.[0]?.url || null);
     } catch {
       setPaymentQrImageUrl(null);
-    }
-  };
-
-  const fetchSavedCards = async (customerId: string) => {
-    setLoadingCards(true);
-    try {
-      const res = await fetch(`/api/stripe/billing?action=payment-methods&customerId=${encodeURIComponent(customerId)}`);
-      if (!res.ok) return;
-      const data = await res.json();
-      const methods = data.methods || [];
-      setSavedCards(methods);
-      const defaultCard = methods.find((method: SavedCard) => method.isDefault);
-      setSelectedCardId(defaultCard?.id || methods[0]?.id || null);
-    } catch {
-      setSavedCards([]);
-      setSelectedCardId(null);
-    } finally {
-      setLoadingCards(false);
-    }
-  };
-
-  const handleAddCard = async () => {
-    setIsAddingCard(true);
-    try {
-      localStorage.setItem('qs_wallet_billing_subtab', 'WALLET');
-      const res = await fetch('/api/stripe/billing?action=setup-session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ customerId: subscription?.stripe_customer_id, restaurantId: restaurant.id }),
-      });
-      const data = await res.json();
-      if (res.ok && data.url) {
-        window.location.href = data.url;
-        return;
-      }
-      toast(data.error || 'Failed to start card setup.', 'error');
-    } catch {
-      toast('Failed to start card setup.', 'error');
-    } finally {
-      setIsAddingCard(false);
     }
   };
 
@@ -281,13 +221,13 @@ const WalletTab: React.FC<Props> = ({ restaurant, subscription }) => {
         localStorage.setItem('qs_return_tab', 'BILLING');
         localStorage.setItem('qs_wallet_billing_subtab', 'WALLET');
 
-        const res = await fetch('/api/stripe/billing?action=wallet-topup-session', {
+        const res = await fetch('/api/toyyibpay?action=create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             restaurantId: restaurant.id,
             amount,
-            customerId: subscription?.stripe_customer_id,
+            source: 'wallet_topup',
           }),
         });
         const data = await res.json();
@@ -340,17 +280,6 @@ const WalletTab: React.FC<Props> = ({ restaurant, subscription }) => {
     }
   };
 
-  const renderCardBadge = (card: SavedCard) => {
-    const brand = card.brand.toLowerCase();
-    if (brand === 'visa') {
-      return <span className="text-[10px] font-black italic text-blue-700">VISA</span>;
-    }
-    if (brand === 'mastercard') {
-      return <span className="text-[9px] font-black text-gray-900">MC</span>;
-    }
-    return <span className="text-[9px] font-black text-gray-700 uppercase">{card.brand.slice(0, 4)}</span>;
-  };
-
   const isCreditTransaction = (type: string) => type === 'sale' || type === 'deposit';
 
   const getRawTransactionDescription = (tx: any) => (
@@ -371,6 +300,7 @@ const WalletTab: React.FC<Props> = ({ restaurant, subscription }) => {
 
   const getTransactionMethodLabel = (tx: any) => {
     const descLower = getRawTransactionDescription(tx).toLowerCase();
+    if (descLower.includes('toyyibpay')) return 'ToyyibPay';
     if (descLower.includes('via card')) return 'Card';
     if (descLower.includes('via qr')) return 'QR';
     if (tx.type === 'billing') return 'Wallet';
@@ -569,7 +499,7 @@ const WalletTab: React.FC<Props> = ({ restaurant, subscription }) => {
                   onClick={() => setDepositMethod('card')}
                   className={`px-4 py-2.5 rounded-lg border text-xs font-black uppercase tracking-widest transition-all flex items-center justify-center gap-1.5 ${depositMethod === 'card' ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600' : 'border-gray-200 dark:border-gray-600 text-gray-500 dark:text-gray-300'}`}
                 >
-                  <CreditCard size={13} /> Card
+                  <CreditCard size={13} /> ToyyibPay
                 </button>
                 <button
                   onClick={() => setDepositMethod('qr')}
@@ -582,52 +512,7 @@ const WalletTab: React.FC<Props> = ({ restaurant, subscription }) => {
           </div>
 
           {depositMethod === 'card' ? (
-            <div className="space-y-3 mb-4">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">Saved Cards</p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Choose a saved card or add a new one before continuing.</p>
-                </div>
-                <button
-                  onClick={handleAddCard}
-                  disabled={isAddingCard}
-                  className="px-3 py-2 bg-white dark:bg-gray-800 border dark:border-gray-600 rounded-lg font-black text-[10px] uppercase tracking-widest hover:bg-gray-50 dark:hover:bg-gray-700 transition-all disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  {isAddingCard ? <RotateCw size={12} className="animate-spin" /> : <Plus size={12} />}
-                  Add Card
-                </button>
-              </div>
-
-              {loadingCards ? (
-                <div className="p-4 bg-white dark:bg-gray-800 rounded-xl border dark:border-gray-600 text-[10px] font-black text-gray-400 uppercase tracking-widest">
-                  Loading saved cards...
-                </div>
-              ) : savedCards.length > 0 ? (
-                <div className="space-y-2">
-                  {savedCards.map((card) => (
-                    <button
-                      key={card.id}
-                      onClick={() => setSelectedCardId(card.id)}
-                      className={`w-full rounded-lg border p-3 flex items-center justify-between gap-3 text-left transition-all ${selectedCardId === card.id ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-900/20' : 'border-gray-200 dark:border-gray-600'}`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-7 rounded bg-gray-100 dark:bg-gray-700 flex items-center justify-center">{renderCardBadge(card)}</div>
-                        <div>
-                          <p className="text-xs font-black dark:text-white">•••• {card.last4}</p>
-                          <p className="text-[9px] text-gray-400">{card.expMonth}/{card.expYear} {card.isDefault ? '• default' : ''}</p>
-                        </div>
-                      </div>
-                      {selectedCardId === card.id && <CheckCircle size={14} className="text-emerald-500" />}
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div className="p-4 bg-white dark:bg-gray-800 rounded-xl border dark:border-gray-600">
-                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest">No saved cards yet</p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">Add a card to use Stripe Checkout for wallet top ups.</p>
-                </div>
-              )}
-            </div>
+            <p className="mb-4 text-sm">Pay via ToyyibPay using FPX or a card.</p>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)] gap-4 items-start mb-4">
               <div className="bg-white dark:bg-gray-800 rounded-xl border dark:border-gray-600 p-4 flex items-center justify-center">
@@ -661,16 +546,16 @@ const WalletTab: React.FC<Props> = ({ restaurant, subscription }) => {
           <div className="flex items-center gap-3">
             <p className="text-[9px] text-gray-400 flex-1">
               {depositMethod === 'card'
-                ? 'Card top ups are charged immediately and added to your wallet balance.'
+                ? 'Your balance updates after ToyyibPay confirms payment.'
                 : 'QR top ups stay pending until an admin reviews and approves the transfer.'}
             </p>
             <button
               onClick={handleDeposit}
-              disabled={isDepositing || !depositAmount || (depositMethod === 'card' && loadingCards)}
+              disabled={isDepositing || !depositAmount}
               className="px-5 py-2.5 bg-emerald-500 text-white rounded-lg font-black text-[10px] uppercase tracking-widest hover:bg-emerald-600 transition-all disabled:opacity-50 flex items-center gap-1.5"
             >
               {isDepositing ? <RotateCw size={12} className="animate-spin" /> : <PlusCircle size={12} />}
-              {depositMethod === 'card' ? 'Top Up by Card' : 'Submit QR Top Up'}
+              {depositMethod === 'card' ? 'Pay with ToyyibPay' : 'Submit QR Top Up'}
             </button>
           </div>
         </div>

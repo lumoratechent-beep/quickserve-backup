@@ -1,26 +1,29 @@
+import { PRICING_PLANS } from '../../lib/pricingPlans.js';
+import { billingAdmin, billingVendor } from '../../lib/billingSession.js';
 // Vercel serverless function: /api/stripe/billing
 // Consolidated billing endpoint — dispatches by ?action= query param
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import Stripe from 'stripe';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, isUat } from '../../lib/serverDatabase.js';
 import { isSubscriptionLockDue } from '../../lib/subscriptionAccess.js';
 import { calculateNextSubscriptionPeriod } from '../../lib/subscriptionPeriod.js';
 import { upsertSubscriptionPayment } from '../../lib/subscriptionPayments.js';
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || '');
+// Legacy Stripe calls remain available for existing recurring accounts only.
+let legacyClient: Stripe | undefined;
+function legacyStripe() {
+  if (isUat() || !process.env.STRIPE_SECRET_KEY) throw new Error('Legacy Stripe credentials unavailable');
+  return legacyClient ??= new Stripe(process.env.STRIPE_SECRET_KEY);
+}
 
 const supabase = createClient(
   process.env.SUPABASE_URL || 'https://anknjpuiklglykguneax.supabase.co',
   process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_ANON_KEY || ''
 );
 
-const CREDIT_TRANSACTION_TYPES = new Set(['sale', 'deposit']);
-const DEBIT_TRANSACTION_TYPES = new Set(['cashout', 'billing']);
-const PLAN_PRICES: Record<string, { monthly: number; annual: number }> = {
-  basic: { monthly: 30, annual: 25 },
-  pro: { monthly: 50, annual: 42 },
-  pro_plus: { monthly: 70, annual: 60 },
-};
+const PLAN_PRICES: Record<string, { monthly: number; annual: number }> = Object.fromEntries(
+  PRICING_PLANS.map(plan => [plan.id, {monthly:plan.price, annual:plan.annualPrice}])
+);
 const PLAN_NAMES: Record<string, string> = { basic: 'Basic', pro: 'Pro', pro_plus: 'Pro Plus' };
 const PLAN_ORDER = ['basic', 'pro', 'pro_plus'];
 const ACCESS_UNLOCK_PATCH = {
@@ -98,11 +101,9 @@ function calculateDuitNowApprovedPeriod(dnPay: any, isAnnual: boolean): { period
     || parseDateOrNull(dnPay.reviewed_at)
     || parseDateOrNull(dnPay.updated_at)
     || new Date();
-  const periodStart = new Date(paidAt.getTime());
-  const durationDays = isAnnual ? 365 : 30;
-  const periodEnd = new Date(periodStart.getTime() + durationDays * 24 * 60 * 60 * 1000);
-
-  return { periodStart, periodEnd };
+  return calculateNextSubscriptionPeriod(
+    dnPay.original_current_period_end || dnPay.original_trial_end, isAnnual, paidAt
+  );
 }
 
 async function ensureDuitNowBillingRecord(
@@ -206,7 +207,7 @@ async function disableStripeAutoRenewForDuitNow(sub: any): Promise<boolean> {
   if (!sub?.duitnow_enabled || !sub?.stripe_subscription_id) return false;
 
   try {
-    await stripe.subscriptions.update(sub.stripe_subscription_id, { cancel_at_period_end: true });
+    await legacyStripe().subscriptions.update(sub.stripe_subscription_id, { cancel_at_period_end: true });
     return true;
   } catch (error: any) {
     // DuitNow settlement is still valid if a historical Stripe subscription
@@ -238,7 +239,7 @@ async function repairApprovedDuitNowPayment(dnPay: any): Promise<DuitNowRepairRe
     }
 
     const { periodStart, periodEnd } = calculateDuitNowApprovedPeriod(
-      isUpgrade ? { ...dnPay, original_current_period_end: null, original_trial_end: null } : dnPay,
+      dnPay,
       isAnnual
     );
 
@@ -489,61 +490,6 @@ async function rejectApprovedDuitNowPayment(dnPay: any): Promise<DuitNowRepairRe
   }
 }
 
-async function getOrCreateStripeCustomerId(restaurantId: string, inputCustomerId?: string): Promise<string> {
-  if (inputCustomerId) return inputCustomerId;
-
-  const { data: sub } = await supabase
-    .from('subscriptions')
-    .select('stripe_customer_id')
-    .eq('restaurant_id', restaurantId)
-    .single();
-
-  if (sub?.stripe_customer_id) return sub.stripe_customer_id;
-
-  const { data: restaurant } = await supabase
-    .from('restaurants')
-    .select('name')
-    .eq('id', restaurantId)
-    .single();
-
-  const { data: user } = await supabase
-    .from('users')
-    .select('email, username')
-    .eq('restaurant_id', restaurantId)
-    .eq('role', 'VENDOR')
-    .single();
-
-  const customer = await stripe.customers.create({
-    name: restaurant?.name || 'QuickServe Customer',
-    email: user?.email || undefined,
-    metadata: { restaurant_id: restaurantId },
-  });
-
-  await supabase
-    .from('subscriptions')
-    .update({ stripe_customer_id: customer.id })
-    .eq('restaurant_id', restaurantId);
-
-  return customer.id;
-}
-
-async function getWalletBalance(restaurantId: string): Promise<number> {
-  const { data, error } = await supabase
-    .from('wallet_transactions')
-    .select('amount, type')
-    .eq('restaurant_id', restaurantId)
-    .eq('status', 'completed');
-
-  if (error || !data) return 0;
-
-  return data.reduce((total, transaction) => {
-    const amount = Number(transaction.amount) || 0;
-    if (CREDIT_TRANSACTION_TYPES.has(transaction.type)) return total + amount;
-    if (DEBIT_TRANSACTION_TYPES.has(transaction.type)) return total - amount;
-    return total;
-  }, 0);
-}
-
 async function recordStripeBillingIncome(input: {
   restaurantId: string;
   planId?: string | null;
@@ -631,7 +577,7 @@ async function reconcileStripePaymentsForRestaurant(
   const localPlanId = sub?.plan_id || 'basic';
   const localInterval = normalizeStripeBillingInterval(sub?.billing_interval);
 
-  const subscriptions = await stripe.subscriptions.list({
+  const subscriptions = await legacyStripe().subscriptions.list({
     customer: customerId,
     status: 'all',
     limit: 10,
@@ -700,7 +646,7 @@ async function reconcileStripePaymentsForRestaurant(
     }
   }
 
-  const invoices = await stripe.invoices.list({ customer: customerId, limit: 24 });
+  const invoices = await legacyStripe().invoices.list({ customer: customerId, limit: 24 });
   for (const invoice of invoices.data.filter(inv => inv.status === 'paid' && (inv.amount_paid || 0) > 0)) {
     const lineDesc = invoice.lines.data[0]?.description;
     const record = await recordStripeBillingIncome({
@@ -721,7 +667,7 @@ async function reconcileStripePaymentsForRestaurant(
     subscriptionPaymentsSynced++;
   }
 
-  const charges = await stripe.charges.list({ customer: customerId, limit: 50 });
+  const charges = await legacyStripe().charges.list({ customer: customerId, limit: 50 });
   for (const charge of charges.data.filter(ch =>
     ch.paid
     && ch.status === 'succeeded'
@@ -815,7 +761,41 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const action = req.query.action as string;
 
   try {
+    if (['admin-edit','admin-extend','set-duitnow-enabled','duitnow-review','duitnow-reconcile','duitnow-force-reject'].includes(action)
+        && !await billingAdmin(supabase, req.headers.cookie)) return res.status(403).json({ error: 'Sign in again as administrator.' });
+    if (['renew-wallet','plan-change-wallet','duitnow-submit','toggle-auto-renew'].includes(action)
+        && !billingVendor(req.headers.cookie || '', req.body?.restaurantId)) return res.status(403).json({ error: 'Sign in again as vendor.' });
+    if (['wallet-topup-session','wallet-topup-direct','renew-direct','setup-session'].includes(action)) {
+      return res.status(410).json({error: 'Please refresh QuickServe to use ToyyibPay.'});
+    }
     switch (action) {
+      case 'admin-edit': {
+        if (req.method !== 'POST') return res.status(405).end();
+        const { restaurantId, operation, patch } = req.body || {};
+        if (!restaurantId || !patch) return res.status(400).json({error:'Missing subscription details.'});
+        let result;
+        if (operation === 'expiry') {
+          result = await supabase.rpc('admin_set_subscription_expiry', {
+            p_restaurant_id: restaurantId, p_new_expiry: patch.expiry, p_note: patch.note,
+          });
+        } else if (operation === 'plan') {
+          result = await supabase.rpc('admin_set_subscription_plan', {
+            p_restaurant_id: restaurantId, p_plan_id: patch.plan_id,
+          });
+        } else {
+          const {data, error} = await supabase.from('subscriptions').select('id').eq('restaurant_id',restaurantId).maybeSingle();
+          if (error) throw error;
+          const fields = operation === 'vendor' ? {plan_id:patch.plan_id} : {
+            access_locked:patch.access_locked, access_lock_at:patch.access_lock_at, access_locked_at:patch.access_locked_at,
+          };
+          const updated_at = new Date().toISOString();
+          result = data
+            ? await supabase.from('subscriptions').update({...fields,updated_at}).eq('id',data.id)
+            : await supabase.from('subscriptions').insert({restaurant_id:restaurantId,plan_id:'basic',status:'active',...fields,updated_at});
+        }
+        if (result.error) throw result.error;
+        return res.json({ success:true });
+      }
       // GET /api/stripe/billing?action=history&customerId=...&restaurantId=...
       case 'history': {
         if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
@@ -824,7 +804,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         if (!customerId) return res.status(400).json({ error: 'customerId is required.' });
 
         // Fetch invoices (subscription payments + renewal invoices)
-        const invoices = await stripe.invoices.list({ customer: customerId, limit: 24 });
+        const invoices = await legacyStripe().invoices.list({ customer: customerId, limit: 24 });
         const invoiceEntries = invoices.data
           .filter(inv => inv.status === 'paid')
           .map(inv => {
@@ -840,7 +820,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           });
 
         // Fetch paid charges that are not tied to invoices (e.g. Checkout payment mode plan changes)
-        const charges = await stripe.charges.list({ customer: customerId, limit: 50 });
+        const charges = await legacyStripe().charges.list({ customer: customerId, limit: 50 });
         const chargeEntries = charges.data
           .filter(ch =>
             ch.paid
@@ -908,7 +888,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
         // For charges, receipt_url is an HTML page — return the URL for the client to open
         if (invoiceId.startsWith('ch_')) {
-          const charge = await stripe.charges.retrieve(invoiceId);
+          const charge = await legacyStripe().charges.retrieve(invoiceId);
           const receiptUrl = charge.receipt_url || null;
           if (!receiptUrl) return res.status(404).json({ error: 'No receipt found.' });
           return res.status(200).json({ redirect: receiptUrl });
@@ -916,7 +896,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
         // For invoices, fetch the actual PDF from Stripe
         if (invoiceId.startsWith('in_')) {
-          const invoice = await stripe.invoices.retrieve(invoiceId);
+          const invoice = await legacyStripe().invoices.retrieve(invoiceId);
           const pdfUrl = invoice.invoice_pdf || null;
           if (!pdfUrl) return res.status(404).json({ error: 'No invoice PDF found.' });
 
@@ -951,13 +931,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         if (!customerId) return res.status(400).json({ error: 'customerId is required.' });
 
         // Fetch total successful charges for this customer (online payments received)
-        const charges = await stripe.charges.list({ customer: customerId, limit: 100 });
+        const charges = await legacyStripe().charges.list({ customer: customerId, limit: 100 });
         const totalReceived = charges.data
           .filter(ch => ch.paid && ch.status === 'succeeded')
           .reduce((sum, ch) => sum + ch.amount, 0);
 
         // Also get customer balance (credits/debits on account)
-        const customer = await stripe.customers.retrieve(customerId) as Stripe.Customer;
+        const customer = await legacyStripe().customers.retrieve(customerId) as Stripe.Customer;
         const customerBalance = customer.balance || 0; // negative = credit
 
         return res.status(200).json({
@@ -967,680 +947,48 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
 
-      // GET /api/stripe/billing?action=payment-methods&customerId=...
-      case 'payment-methods': {
-        if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed' });
-        const customerId = req.query.customerId as string;
-        if (!customerId) return res.status(400).json({ error: 'customerId is required.' });
-
-        const customer = await stripe.customers.retrieve(customerId) as Stripe.Customer;
-        const defaultPmId = typeof customer.invoice_settings?.default_payment_method === 'string'
-          ? customer.invoice_settings.default_payment_method
-          : customer.invoice_settings?.default_payment_method?.id;
-
-        const paymentMethods = await stripe.paymentMethods.list({ customer: customerId, type: 'card' });
-        const methods = paymentMethods.data.map(pm => ({
-          id: pm.id,
-          brand: pm.card?.brand || 'unknown',
-          last4: pm.card?.last4 || '0000',
-          expMonth: pm.card?.exp_month || 0,
-          expYear: pm.card?.exp_year || 0,
-          isDefault: pm.id === defaultPmId,
-          type: pm.card?.funding === 'debit' ? 'debit' : 'credit',
-        }));
-        return res.status(200).json({ methods });
-      }
-
-      // POST /api/stripe/billing?action=set-default-payment-method
-      // body: { customerId, paymentMethodId, restaurantId? }
-      case 'set-default-payment-method': {
-        if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-        const { customerId, paymentMethodId, restaurantId } = req.body || {};
-        if (!customerId || !paymentMethodId) {
-          return res.status(400).json({ error: 'customerId and paymentMethodId are required.' });
-        }
-
-        const paymentMethod = await stripe.paymentMethods.retrieve(paymentMethodId);
-        const attachedCustomer = typeof paymentMethod.customer === 'string'
-          ? paymentMethod.customer
-          : paymentMethod.customer?.id;
-
-        if (attachedCustomer && attachedCustomer !== customerId) {
-          return res.status(400).json({ error: 'This payment method belongs to another customer.' });
-        }
-
-        if (!attachedCustomer) {
-          await stripe.paymentMethods.attach(paymentMethodId, { customer: customerId });
-        }
-
-        await stripe.customers.update(customerId, {
-          invoice_settings: { default_payment_method: paymentMethodId },
-        });
-
-        if (restaurantId) {
-          const { data: defaultSub } = await supabase
-            .from('subscriptions')
-            .select('stripe_subscription_id')
-            .eq('restaurant_id', restaurantId)
-            .maybeSingle();
-
-          if (defaultSub?.stripe_subscription_id) {
-            try {
-              await stripe.subscriptions.update(defaultSub.stripe_subscription_id, {
-                default_payment_method: paymentMethodId,
-              });
-            } catch (stripeError: any) {
-              if (!isMissingStripeSubscriptionError(stripeError)) throw stripeError;
-              console.warn(
-                'Skipped default payment method update for stale Stripe subscription id:',
-                defaultSub.stripe_subscription_id
-              );
-            }
-          }
-        }
-
-        return res.status(200).json({ success: true, paymentMethodId });
-      }
-
-      // POST /api/stripe/billing?action=setup-session  body: { customerId?, restaurantId }
-      case 'setup-session': {
-        if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-        const { customerId: inputCustomerId, restaurantId } = req.body || {};
-        if (!restaurantId) return res.status(400).json({ error: 'restaurantId is required.' });
-
-        let customerId = inputCustomerId as string | undefined;
-
-        // If no customerId provided, look up or create a Stripe customer
-        if (!customerId) {
-          const { data: sub } = await supabase
-            .from('subscriptions')
-            .select('stripe_customer_id')
-            .eq('restaurant_id', restaurantId)
-            .single();
-
-          customerId = sub?.stripe_customer_id || undefined;
-        }
-
-        if (!customerId) {
-          const { data: restaurant } = await supabase
-            .from('restaurants')
-            .select('name')
-            .eq('id', restaurantId)
-            .single();
-
-          const { data: user } = await supabase
-            .from('users')
-            .select('email, username')
-            .eq('restaurant_id', restaurantId)
-            .eq('role', 'VENDOR')
-            .single();
-
-          const customer = await stripe.customers.create({
-            name: restaurant?.name || 'QuickServe Customer',
-            email: user?.email || undefined,
-            metadata: { restaurant_id: restaurantId },
-          });
-          customerId = customer.id;
-
-          await supabase
-            .from('subscriptions')
-            .update({ stripe_customer_id: customerId })
-            .eq('restaurant_id', restaurantId);
-        }
-
-        const baseUrl = (req.headers.origin || req.headers.referer || 'https://quickserve.my').replace(/\/$/, '');
-        const session = await stripe.checkout.sessions.create({
-          customer: customerId,
-          mode: 'setup',
-          payment_method_types: ['card'],
-          success_url: `${baseUrl}?setup=success`,
-          cancel_url: `${baseUrl}?setup=cancelled`,
-          metadata: { restaurant_id: restaurantId || '' },
-        });
-        return res.status(200).json({ url: session.url, customerId });
-      }
-
-      // POST /api/stripe/billing?action=wallet-topup-session  body: { restaurantId, amount, customerId? }
-      case 'wallet-topup-session': {
-        if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-        const { restaurantId: topupRestaurantId, amount, customerId: inputCustomerId } = req.body || {};
-        const parsedAmount = Number(amount);
-
-        if (!topupRestaurantId || !parsedAmount || parsedAmount <= 0) {
-          return res.status(400).json({ error: 'restaurantId and a valid amount are required.' });
-        }
-
-        const customerId = await getOrCreateStripeCustomerId(topupRestaurantId, inputCustomerId);
-        const baseUrl = (req.headers.origin || req.headers.referer || 'https://quickserve.my').replace(/\/$/, '');
-
-        const session = await stripe.checkout.sessions.create({
-          customer: customerId,
-          mode: 'payment',
-          payment_method_types: ['card'],
-          line_items: [{
-            price_data: {
-              currency: 'myr',
-              unit_amount: Math.round(parsedAmount * 100),
-              product_data: {
-                name: 'QuickServe Wallet Top Up',
-              },
-            },
-            quantity: 1,
-          }],
-          success_url: `${baseUrl}?payment=success&source=wallet_topup&checkout_session_id={CHECKOUT_SESSION_ID}`,
-          cancel_url: `${baseUrl}?payment=cancelled&source=wallet_topup`,
-          payment_intent_data: {
-            description: `QuickServe Wallet Top Up - RM ${parsedAmount.toFixed(2)}`,
-            metadata: {
-              restaurant_id: topupRestaurantId,
-              type: 'wallet_topup',
-              amount: parsedAmount.toFixed(2),
-            },
-          },
-          metadata: {
-            restaurant_id: topupRestaurantId,
-            type: 'wallet_topup',
-            amount: parsedAmount.toFixed(2),
-          },
-        });
-
-        return res.status(200).json({ url: session.url, customerId });
-      }
-
-      // POST /api/stripe/billing?action=delete-payment-method  body: { paymentMethodId }
-      case 'delete-payment-method': {
-        if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-        const { paymentMethodId } = req.body || {};
-        if (!paymentMethodId) return res.status(400).json({ error: 'paymentMethodId is required.' });
-
-        await stripe.paymentMethods.detach(paymentMethodId);
-        return res.status(200).json({ success: true });
-      }
-
-      // POST /api/stripe/billing?action=wallet-topup-direct  body: { restaurantId, amount, paymentMethodId, customerId? }
-      case 'wallet-topup-direct': {
-        if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-        const { restaurantId: topupRestaurantId, amount, paymentMethodId, customerId: inputCustomerId } = req.body || {};
-        const parsedAmount = Number(amount);
-
-        if (!topupRestaurantId || !paymentMethodId || !parsedAmount || parsedAmount <= 0) {
-          return res.status(400).json({ error: 'restaurantId, paymentMethodId, and a valid amount are required.' });
-        }
-
-        const customerId = await getOrCreateStripeCustomerId(topupRestaurantId, inputCustomerId);
-
-        let paymentIntent: Stripe.PaymentIntent;
-        try {
-          paymentIntent = await stripe.paymentIntents.create({
-            amount: Math.round(parsedAmount * 100),
-            currency: 'myr',
-            customer: customerId,
-            payment_method: paymentMethodId,
-            confirm: true,
-            off_session: true,
-            description: 'QuickServe Wallet Top-up',
-            metadata: {
-              restaurant_id: topupRestaurantId,
-              type: 'wallet_topup',
-            },
-          });
-        } catch (paymentError: any) {
-          return res.status(402).json({ error: paymentError?.message || 'Card payment failed. Please try another card.' });
-        }
-
-        if (paymentIntent.status !== 'succeeded') {
-          return res.status(402).json({ error: 'Card payment was not completed.' });
-        }
-
-        const paymentMethod = await stripe.paymentMethods.retrieve(paymentMethodId);
-        const cardBrand = paymentMethod.type === 'card' ? paymentMethod.card?.brand?.toUpperCase() || 'CARD' : 'CARD';
-        const cardLast4 = paymentMethod.type === 'card' ? paymentMethod.card?.last4 || '0000' : '0000';
-
-        const { data: transaction, error: transactionError } = await supabase
-          .from('wallet_transactions')
-          .insert({
-            restaurant_id: topupRestaurantId,
-            amount: parsedAmount,
-            type: 'deposit',
-            status: 'completed',
-            description: `Wallet deposit via Card - ${cardBrand} •••• ${cardLast4}`,
-          })
-          .select()
-          .single();
-
-        if (transactionError) {
-          return res.status(500).json({ error: transactionError.message || 'Wallet top-up succeeded but could not be recorded.' });
-        }
-
-        const balance = await getWalletBalance(topupRestaurantId);
-        return res.status(200).json({ success: true, transaction, balance, paymentIntentId: paymentIntent.id });
-      }
-
-      // POST /api/stripe/billing?action=plan-change-wallet
-      // Pays a renew/upgrade/downgrade/switch from wallet balance.
-      case 'plan-change-wallet': {
-        if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-        const {
-          restaurantId: walletRestId,
-          planId: walletPlanId,
-          billingInterval: walletInterval = 'monthly',
-          changeType: walletChangeType = 'renew',
-        } = req.body || {};
-
-        if (!walletRestId || !walletPlanId) {
-          return res.status(400).json({ error: 'restaurantId and planId are required.' });
-        }
-        if (!PLAN_PRICES[walletPlanId]) {
-          return res.status(400).json({ error: 'Invalid plan.' });
-        }
-        if (!['monthly', 'annual'].includes(walletInterval)) {
-          return res.status(400).json({ error: 'Invalid billing interval.' });
-        }
-        if (!['renew', 'upgrade', 'downgrade'].includes(walletChangeType)) {
-          return res.status(400).json({ error: 'Invalid change type.' });
-        }
-
-        const { data: walletSub } = await supabase
-          .from('subscriptions')
-          .select('plan_id, billing_interval, current_period_end, trial_end')
-          .eq('restaurant_id', walletRestId)
-          .single();
-
-        if (!walletSub) {
-          return res.status(404).json({ error: 'Subscription not found.' });
-        }
-
-        const isWalletAnnual = walletInterval === 'annual';
-        const walletPlanPrices = PLAN_PRICES[walletPlanId];
-        const walletPricePerMonth = isWalletAnnual ? walletPlanPrices.annual : walletPlanPrices.monthly;
-        const walletMonths = isWalletAnnual ? 12 : 1;
-        const walletChargeAmount = walletPricePerMonth * walletMonths;
-        const currentWalletBalance = await getWalletBalance(walletRestId);
-
-        if (currentWalletBalance < walletChargeAmount) {
-          return res.status(400).json({
-            error: `Insufficient wallet balance. Available: RM ${currentWalletBalance.toFixed(2)}. Required: RM ${walletChargeAmount.toFixed(2)}.`,
-          });
-        }
-
-        const walletRenewFrom = walletChangeType === 'upgrade'
-          ? undefined
-          : (walletSub.current_period_end || walletSub.trial_end || undefined);
-        const walletRenewDate = walletRenewFrom ? new Date(walletRenewFrom) : null;
-        const walletIsFutureRenew = walletRenewDate ? walletRenewDate > new Date() : false;
-        const walletIsScheduledDowngrade = walletChangeType === 'downgrade' && walletIsFutureRenew;
-        let walletNewPeriodEnd: string | null = null;
-
-        if (walletIsScheduledDowngrade) {
-          await supabase
-            .from('subscriptions')
-            .update({
-              pending_plan_id: walletPlanId,
-              pending_billing_interval: walletInterval,
-              pending_change_effective_at: (walletRenewDate || new Date()).toISOString(),
-              updated_at: new Date().toISOString(),
-            })
-            .eq('restaurant_id', walletRestId);
-          walletNewPeriodEnd = walletSub.current_period_end || walletSub.trial_end || null;
-        } else {
-          const { periodStart: walletPeriodStart, periodEnd: walletPeriodEnd } =
-            calculateNextSubscriptionPeriod(walletRenewFrom, isWalletAnnual);
-          walletNewPeriodEnd = walletPeriodEnd.toISOString();
-
-          await supabase
-            .from('subscriptions')
-            .upsert({
-              restaurant_id: walletRestId,
-              status: 'active',
-              plan_id: walletPlanId,
-              billing_interval: walletInterval,
-              current_period_start: walletPeriodStart.toISOString(),
-              current_period_end: walletNewPeriodEnd,
-              pending_plan_id: null,
-              pending_billing_interval: null,
-              pending_change_effective_at: null,
-              ...ACCESS_UNLOCK_PATCH,
-              updated_at: new Date().toISOString(),
-            }, { onConflict: 'restaurant_id' });
-
-          const walletKitchenEnabled = walletPlanId === 'pro_plus';
-          await supabase.from('restaurants').update({ kitchen_enabled: walletKitchenEnabled }).eq('id', walletRestId);
-        }
-
-        const walletIntervalLabel = isWalletAnnual ? 'Annual' : 'Monthly';
-        const walletPlanName = PLAN_NAMES[walletPlanId] || walletPlanId;
-        const walletActionLabel = walletChangeType === 'upgrade'
-          ? 'Upgrade'
-          : walletChangeType === 'downgrade'
-            ? 'Downgrade'
-            : 'Renewal';
-
-        const { data: walletBillingTransaction, error: walletBillingInsertError } = await supabase
-          .from('wallet_transactions')
-          .insert({
-            restaurant_id: walletRestId,
-            amount: walletChargeAmount,
-            type: 'billing',
-            status: 'completed',
-            description: `Subscription ${walletActionLabel.toLowerCase()} - ${walletPlanName} (${walletIntervalLabel})`,
-          })
-          .select('id, reference_code')
-          .single();
-
-        if (walletBillingInsertError) {
-          return res.status(500).json({ error: walletBillingInsertError.message || 'Failed to record wallet billing transaction.' });
-        }
-
-        const { data: walletRest } = await supabase
-          .from('restaurants')
-          .select('name')
-          .eq('id', walletRestId)
-          .single();
-
-        const { data: walletBillingRecord } = await supabase.from('billing_records').insert({
-          restaurant_id: walletRestId,
-          description: `QuickServe Wallet ${walletActionLabel} (${walletIntervalLabel})`,
-          amount: walletChargeAmount,
-          type: 'wallet',
-          gross: walletChargeAmount,
-          fee: 0,
-          net: walletChargeAmount,
-          plan_id: walletPlanId,
-          restaurant_name: walletRest?.name || 'Unknown',
-          created_by: 'wallet',
-          reference_code: walletBillingTransaction?.reference_code || null,
-        }).select('id').maybeSingle();
-
-        await upsertSubscriptionPayment(supabase, {
-          restaurantId: walletRestId,
-          provider: 'wallet',
-          status: 'succeeded',
-          providerReference: walletBillingTransaction?.reference_code || walletBillingTransaction?.id || `wallet-${Date.now()}`,
-          billingRecordId: walletBillingRecord?.id || null,
-          walletTransactionId: walletBillingTransaction?.id || null,
-        });
-
-        const updatedWalletBalance = await getWalletBalance(walletRestId);
-        return res.status(200).json({
-          success: true,
-          amountCharged: walletChargeAmount,
-          interval: walletIntervalLabel,
-          changeType: walletChangeType,
-          scheduled: walletIsScheduledDowngrade,
-          newPeriodEnd: walletNewPeriodEnd,
-          balance: updatedWalletBalance,
-        });
-      }
-
-      // POST /api/stripe/billing?action=renew-wallet  body: { restaurantId }
+      // Spend the existing wallet balance on a plan.
+      case 'plan-change-wallet':
       case 'renew-wallet': {
-        if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-        const { restaurantId: renewRestaurantId } = req.body || {};
-        if (!renewRestaurantId) return res.status(400).json({ error: 'restaurantId is required.' });
-
-        const { data: renewSub } = await supabase
-          .from('subscriptions')
-          .select('plan_id, billing_interval, current_period_end, trial_end')
-          .eq('restaurant_id', renewRestaurantId)
-          .single();
-
-        if (!renewSub) {
-          return res.status(404).json({ error: 'Subscription not found.' });
-        }
-
-        const planId = renewSub.plan_id || 'basic';
-        const isAnnual = renewSub.billing_interval === 'annual';
-        const planPrices = PLAN_PRICES[planId] || PLAN_PRICES.basic;
-        const pricePerMonth = isAnnual ? planPrices.annual : planPrices.monthly;
-        const months = isAnnual ? 12 : 1;
-        const grossCharged = pricePerMonth * months;
-        const walletBalance = await getWalletBalance(renewRestaurantId);
-
-        if (walletBalance < grossCharged) {
-          return res.status(400).json({
-            error: `Insufficient wallet balance. Available: RM ${walletBalance.toFixed(2)}. Required: RM ${grossCharged.toFixed(2)}.`,
-          });
-        }
-
-        const { periodStart, periodEnd } = calculateNextSubscriptionPeriod(
-          renewSub.current_period_end || renewSub.trial_end,
-          isAnnual
-        );
-
-        await supabase
-          .from('subscriptions')
-          .update({
-            status: 'active',
-            current_period_start: periodStart.toISOString(),
-            current_period_end: periodEnd.toISOString(),
-            ...ACCESS_UNLOCK_PATCH,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('restaurant_id', renewRestaurantId);
-
-        const intervalLabel = isAnnual ? 'Annual' : 'Monthly';
-        const planName = PLAN_NAMES[planId] || planId;
-
-        const { data: walletBillingTransaction, error: walletBillingInsertError } = await supabase.from('wallet_transactions').insert({
-          restaurant_id: renewRestaurantId,
-          amount: grossCharged,
-          type: 'billing',
-          status: 'completed',
-          description: `Subscription renewal - ${planName} (${intervalLabel})`,
-        }).select('id, reference_code').single();
-
-        if (walletBillingInsertError) {
-          return res.status(500).json({ error: walletBillingInsertError.message || 'Failed to record wallet billing transaction.' });
-        }
-
-        const { data: renewRestaurant } = await supabase
-          .from('restaurants')
-          .select('name')
-          .eq('id', renewRestaurantId)
-          .single();
-
-        const { data: renewBillingRecord } = await supabase.from('billing_records').insert({
-          restaurant_id: renewRestaurantId,
-          description: `QuickServe Wallet Payment (${intervalLabel})`,
-          amount: grossCharged,
-          type: 'wallet',
-          gross: grossCharged,
-          fee: 0,
-          net: grossCharged,
-          plan_id: planId,
-          restaurant_name: renewRestaurant?.name || 'Unknown',
-          created_by: 'wallet',
-          reference_code: walletBillingTransaction?.reference_code || null,
-        }).select('id').maybeSingle();
-
-        await upsertSubscriptionPayment(supabase, {
-          restaurantId: renewRestaurantId,
-          provider: 'wallet',
-          status: 'succeeded',
-          providerReference: walletBillingTransaction?.reference_code || walletBillingTransaction?.id || `wallet-${Date.now()}`,
-          billingRecordId: renewBillingRecord?.id || null,
-          walletTransactionId: walletBillingTransaction?.id || null,
+        if (req.method !== 'POST') return res.status(405).end();
+        const { restaurantId } = req.body;
+        const {data: sub,error} = await supabase.from('subscriptions')
+          .select('plan_id,billing_interval,updated_at').eq('restaurant_id',restaurantId).single();
+        if (error || !sub) return res.status(404).json({error:'Subscription not found.'});
+        const renew = action === 'renew-wallet';
+        const planId = renew ? sub.plan_id : req.body.planId;
+        const interval = renew ? sub.billing_interval : req.body.billingInterval;
+        const plan = PRICING_PLANS.find(p => p.id === planId);
+        if (!plan || !['monthly','annual'].includes(interval)) return res.status(400).json({error:'Invalid plan or interval.'});
+        const price = interval === 'annual' ? plan.annualPrice * 12 : plan.price;
+        const result = await supabase.rpc('purchase_wallet_term', {
+          p_restaurant:restaurantId, p_plan:plan.id, p_interval:interval, p_price:price, p_expected_update:sub.updated_at,
         });
-
-        const balance = await getWalletBalance(renewRestaurantId);
-        return res.status(200).json({
-          success: true,
-          newPeriodEnd: periodEnd.toISOString(),
-          amountCharged: grossCharged,
-          interval: intervalLabel,
-          balance,
-        });
+        if (result.error) return res.status(409).json({error:result.error.code === 'P0001'
+          ? result.error.message : 'Wallet payment could not be completed.'});
+        return res.json({success:true,newPeriodEnd:result.data,amountCharged:price});
       }
 
-      // POST /api/stripe/billing?action=toggle-auto-renew  body: { subscriptionId, cancelAtPeriodEnd }
       case 'toggle-auto-renew': {
         if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
         const { subscriptionId, cancelAtPeriodEnd } = req.body || {};
         if (!subscriptionId) return res.status(400).json({ error: 'subscriptionId is required.' });
 
-        await stripe.subscriptions.update(subscriptionId, { cancel_at_period_end: !!cancelAtPeriodEnd });
+        const {data: owned} = await supabase.from('subscriptions').select('id')
+          .eq('restaurant_id',req.body.restaurantId).eq('stripe_subscription_id',subscriptionId).maybeSingle();
+        if (!owned || cancelAtPeriodEnd !== true) return res.status(403).end();
+        await legacyStripe().subscriptions.update(subscriptionId, { cancel_at_period_end: true });
+        const {error} = await supabase.from('subscriptions').update({cancel_at_period_end:true, updated_at:new Date().toISOString()})
+          .eq('id',owned.id).eq('stripe_subscription_id',subscriptionId);
+        if (error) throw error;
         return res.status(200).json({ success: true, cancelAtPeriodEnd: !!cancelAtPeriodEnd });
       }
 
-      // POST /api/stripe/billing?action=renew-direct  body: { restaurantId, paymentMethodId }
-      // Charges the saved card directly for a renewal period (month or year)
-      case 'renew-direct': {
-        if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-        const { restaurantId: renewRestId, paymentMethodId: renewPmId } = req.body || {};
-        if (!renewRestId) return res.status(400).json({ error: 'restaurantId is required.' });
-
-        // Get subscription details
-        const { data: renewSub } = await supabase
-          .from('subscriptions')
-          .select('stripe_customer_id, plan_id, billing_interval, current_period_end, trial_end')
-          .eq('restaurant_id', renewRestId)
-          .single();
-
-        if (!renewSub?.stripe_customer_id) {
-          return res.status(400).json({ error: 'No Stripe customer found. Please add a payment method first.' });
-        }
-
-        const planId = renewSub.plan_id || 'basic';
-        const isAnnual = renewSub.billing_interval === 'annual';
-
-        // Determine the price
-        const planPrices = PLAN_PRICES[planId] || PLAN_PRICES.basic;
-        const monthlyPrice = isAnnual ? planPrices.annual : planPrices.monthly;
-        const months = isAnnual ? 12 : 1;
-        const totalAmount = monthlyPrice * months * 100; // in cents (MYR)
-
-        // Determine the payment method to use
-        let paymentMethodId = renewPmId;
-        if (!paymentMethodId) {
-          // Use the default payment method
-          const customer = await stripe.customers.retrieve(renewSub.stripe_customer_id) as Stripe.Customer;
-          paymentMethodId = typeof customer.invoice_settings?.default_payment_method === 'string'
-            ? customer.invoice_settings.default_payment_method
-            : customer.invoice_settings?.default_payment_method?.id;
-
-          if (!paymentMethodId) {
-            // Fallback: get the first available card
-            const pms = await stripe.paymentMethods.list({ customer: renewSub.stripe_customer_id, type: 'card', limit: 1 });
-            paymentMethodId = pms.data[0]?.id;
-          }
-        }
-
-        if (!paymentMethodId) {
-          return res.status(400).json({ error: 'No payment method found. Please add a card first.' });
-        }
-
-        const intervalLabel = isAnnual ? 'Annual' : 'Monthly';
-        const chargeDescription = `QuickServe ${PLAN_NAMES[planId] || planId} Plan Renewal (${intervalLabel})`;
-
-        // Create invoice item → invoice → pay in one flow
-        try {
-          await stripe.invoiceItems.create({
-            customer: renewSub.stripe_customer_id,
-            amount: totalAmount,
-            currency: 'myr',
-            description: chargeDescription,
-          });
-        } catch (iiErr: any) {
-          console.error('InvoiceItem creation failed:', iiErr?.message);
-          return res.status(500).json({ error: `Failed to create invoice item: ${iiErr?.message}` });
-        }
-
-        let invoice: Stripe.Invoice;
-        try {
-          invoice = await stripe.invoices.create({
-            customer: renewSub.stripe_customer_id,
-            default_payment_method: paymentMethodId,
-            auto_advance: true,
-            pending_invoice_items_behavior: 'include',
-            metadata: { restaurant_id: renewRestId, plan_id: planId, type: 'renewal' },
-          });
-        } catch (invErr: any) {
-          console.error('Invoice creation failed:', invErr?.message);
-          return res.status(500).json({ error: `Failed to create invoice: ${invErr?.message}` });
-        }
-
-        let paidInvoice: Stripe.Invoice;
-        try {
-          paidInvoice = await stripe.invoices.pay(invoice.id, {
-            payment_method: paymentMethodId,
-          });
-        } catch (payErr: any) {
-          console.error('Invoice pay failed:', payErr?.message);
-          return res.status(402).json({
-            error: payErr?.message || 'Payment failed. Please try a different card or contact your bank.',
-          });
-        }
-
-        if (paidInvoice.status !== 'paid') {
-          return res.status(402).json({
-            error: 'Payment failed. Your card was declined. Please try a different card or contact your bank.',
-            code: paidInvoice.status,
-          });
-        }
-
-        // Payment succeeded — extend the subscription period
-        const { periodStart, periodEnd } = calculateNextSubscriptionPeriod(
-          renewSub.current_period_end || renewSub.trial_end,
-          isAnnual
-        );
-
-        await supabase
-          .from('subscriptions')
-          .update({
-            status: 'active',
-            current_period_start: periodStart.toISOString(),
-            current_period_end: periodEnd.toISOString(),
-            ...ACCESS_UNLOCK_PATCH,
-            updated_at: new Date().toISOString(),
-          })
-          .eq('restaurant_id', renewRestId);
-
-        // Record Stripe payment into billing_records for income tracking
-        const grossCharged = totalAmount / 100;
-        // Estimate Stripe fee: 3% + RM1 for Malaysian cards (approximate)
-        const stripeFeeAmt = Math.round((grossCharged * 0.03 + 1) * 100) / 100;
-        const netCharged = Math.round((grossCharged - stripeFeeAmt) * 100) / 100;
-
-        const { data: renewRest } = await supabase
-          .from('restaurants').select('name').eq('id', renewRestId).single();
-
-        const { data: stripeRenewBillingRecord } = await supabase.from('billing_records').insert({
-          restaurant_id: renewRestId,
-          description: chargeDescription,
-          amount: grossCharged,
-          type: 'stripe',
-          gross: grossCharged,
-          fee: stripeFeeAmt,
-          net: netCharged,
-          plan_id: planId,
-          restaurant_name: renewRest?.name || 'Unknown',
-          created_by: 'stripe',
-          reference_code: `STRIPE-${paidInvoice.id}`,
-        }).select('id').maybeSingle();
-
-        await upsertSubscriptionPayment(supabase, {
-          restaurantId: renewRestId,
-          provider: 'stripe',
-          status: 'succeeded',
-          providerReference: paidInvoice.id,
-          billingRecordId: stripeRenewBillingRecord?.id || null,
-        });
-
-        return res.status(200).json({
-          success: true,
-          newPeriodEnd: periodEnd.toISOString(),
-          amountCharged: grossCharged,
-          interval: intervalLabel,
-        });
-      }
-
-      // GET/POST /api/stripe/billing?action=cleanup-stale
-      // Persists automatic expiry locks and deletes stale pending registrations.
       case 'cleanup-stale': {
         // Verify cron secret to prevent unauthorized calls
         const authHeader = req.headers.authorization;
         const cronSecret = process.env.CRON_SECRET;
-        if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
+        if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
           return res.status(401).json({ error: 'Unauthorized' });
         }
 
@@ -1648,7 +996,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const nowIso = now.toISOString();
         const { data: lockCandidates, error: lockFetchError } = await supabase
           .from('subscriptions')
-          .select('id, current_period_end, trial_end, access_lock_at')
+          .select('id, status, current_period_end, trial_end, access_lock_at')
           .eq('access_locked', false)
           .neq('status', 'pending_payment');
 
@@ -1672,6 +1020,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               updated_at: nowIso,
             })
             .in('id', dueLockIds)
+            .lte('updated_at', nowIso)
             .eq('access_locked', false)
             .select('id');
 
@@ -1708,6 +1057,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               .single();
 
             if (staleUser && staleUser.is_active) continue;
+            const { data: bills, error: billsError } = await supabase.from('toyyibpay_bills')
+              .select('id').eq('restaurant_id', staleRestId).limit(1);
+            if (billsError || bills?.length) continue;
 
             await supabase.from('subscriptions').delete().eq('restaurant_id', staleRestId);
             if (staleUser) {
@@ -1760,6 +1112,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         // historic Stripe invoices during login.
         const shouldCheckStripe = Boolean(
           !reconcileSub.duitnow_enabled
+          && reconcileSub.stripe_subscription_id
           && reconcileSub.stripe_customer_id
           && (
             reconcileSub.access_locked
@@ -1792,10 +1145,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           }
 
           const pendingInterval = reconcileSub.pending_billing_interval || reconcileSub.billing_interval;
-          const pendingDurationDays = pendingInterval === 'annual' ? 365 : 30;
-          const newPeriodStart = effectiveAt || now;
-          const newPeriodEnd = new Date(newPeriodStart);
-          newPeriodEnd.setDate(newPeriodEnd.getDate() + pendingDurationDays);
+          const { periodStart: newPeriodStart, periodEnd: newPeriodEnd } =
+            calculateNextSubscriptionPeriod(null, pendingInterval === 'annual', effectiveAt || now);
 
           const { error: promoteErr } = await supabase
             .from('subscriptions')
@@ -1943,7 +1294,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
         if (duitNowEnabled && toggleSub.stripe_subscription_id) {
           try {
-            await stripe.subscriptions.update(toggleSub.stripe_subscription_id, { cancel_at_period_end: true });
+            await legacyStripe().subscriptions.update(toggleSub.stripe_subscription_id, { cancel_at_period_end: true });
           } catch (stripeError: any) {
             if (isMissingStripeSubscriptionError(stripeError)) {
               console.warn(
@@ -2398,7 +1749,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
 
       default:
-        return res.status(400).json({ error: 'Invalid action. Use: history, payment-methods, set-default-payment-method, setup-session, delete-payment-method, wallet-topup-direct, plan-change-wallet, renew-wallet, toggle-auto-renew, renew-direct, cleanup-stale, reconcile-access, admin-extend, set-duitnow-enabled, duitnow-submit, duitnow-reconcile, duitnow-force-reject, duitnow-list, duitnow-review' });
+        return res.status(400).json({ error: 'Invalid billing action.' });
     }
   } catch (err: any) {
     console.error(`Stripe billing error (${action}):`, err);

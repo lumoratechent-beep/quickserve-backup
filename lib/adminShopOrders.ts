@@ -53,10 +53,11 @@ export const buildAdminShopQuotation = (order: any) => {
     status: 'paid',
     notes: [
       'Paid order received from QuickServe Shop.',
+      order?.toyyibpay ? 'ToyyibPay bill ' + order.toyyibpay : '',
       order?.stripe_session_id ? `Stripe session: ${order.stripe_session_id}` : '',
       orderData.customer?.notes ? `Customer note: ${orderData.customer.notes}` : '',
     ].filter(Boolean).join('\n'),
-    terms: 'Payment received via Stripe Checkout. Fulfilment and onboarding will be handled by the QuickServe team.',
+    terms: order?.toyyibpay ? 'Payment received via ToyyibPay.' : 'Payment received via Stripe Checkout. Fulfilment and onboarding will be handled by the QuickServe team.',
     discount: 0,
     taxRate: 0,
     themeId: 'orange',

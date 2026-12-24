@@ -1,4 +1,13 @@
-const DAY_MS = 24 * 60 * 60 * 1000;
+// Malaysia is UTC+08 throughout the year. Work on shifted UTC fields
+// so browser and server time zones cannot change the billing day.
+export function addBillingTerm(start: Date, annual: boolean): Date {
+  const offset = 8 * 3600000;
+  const local = new Date(start.getTime() + offset);
+  const day = local.getUTCDate();
+  local.setUTCMonth(local.getUTCMonth() + (annual ? 12 : 1) + 1, 0);
+  local.setUTCDate(Math.min(day, local.getUTCDate()));
+  return new Date(local.getTime() - offset);
+}
 
 function parseDate(value: Date | string | number | null | undefined): Date | null {
   if (value === null || value === undefined) return null;
@@ -16,8 +25,7 @@ export function calculateNextSubscriptionPeriod(
     && !Number.isNaN(renewalDate.getTime())
     && renewalDate > now;
   const periodStart = new Date(hasValidFutureEnd ? renewalDate.getTime() : now.getTime());
-  const durationDays = isAnnual ? 365 : 30;
-  const periodEnd = new Date(periodStart.getTime() + durationDays * DAY_MS);
+  const periodEnd = addBillingTerm(periodStart, isAnnual);
 
   return { periodStart, periodEnd };
 }
@@ -28,8 +36,7 @@ export function calculatePaidSubscriptionPeriod(
   fallback: Date = new Date()
 ): { periodStart: Date; periodEnd: Date } {
   const periodStart = parseDate(paidAt) || fallback;
-  const durationDays = isAnnual ? 365 : 30;
-  const periodEnd = new Date(periodStart.getTime() + durationDays * DAY_MS);
+  const periodEnd = addBillingTerm(periodStart, isAnnual);
 
   return { periodStart, periodEnd };
 }

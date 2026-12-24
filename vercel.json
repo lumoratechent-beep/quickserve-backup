@@ -12,6 +12,10 @@
   ],
   "rewrites": [
     {
+      "source": "/api/stripe/upgrade",
+      "destination": "/api/stripe/create-checkout"
+    },
+    {
       "source": "/api/e-receipt",
       "destination": "/api/orders/report?action=e-receipt"
     },

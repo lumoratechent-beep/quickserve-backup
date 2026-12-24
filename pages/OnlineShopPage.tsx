@@ -1,8 +1,10 @@
+import { withInitialOnlineItemStatuses } from '../lib/onlineOrder';
+import { isSubscriptionLockDue } from '../lib/subscriptionAccess';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Restaurant, MenuItem, CartItem, ModifierData, SelectedAddOn, OrderStatus, OrderSource } from '../src/types';
-import { supabase } from '../lib/supabase';
+import { supabase, testTables } from '../lib/supabase';
 import SimpleItemOptionsModal from '../components/SimpleItemOptionsModal';
-import { ensureKdsItemIdentities, getAggregateKdsOrderStatus } from '../lib/kdsOrderState';
+import { getAggregateKdsOrderStatus } from '../lib/kdsOrderState';
 import { getKdsItemConfigurationKey } from '../lib/kdsItemDetails';
 import {
   ShoppingCart, X, Plus, Minus, ChevronLeft, ChevronRight,
@@ -31,23 +33,7 @@ function getItemDisplayPrice(item: MenuItem): number {
   return item.onlinePrice ?? item.price;
 }
 
-const normalizeKey = (value: unknown): string => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
 
-const withInitialOnlineItemStatuses = (restaurant: Restaurant, items: CartItem[]): CartItem[] => {
-  const kitchenEnabled = restaurant.kitchenEnabled === true;
-  const departments = Array.isArray(restaurant.kitchenDivisions) ? restaurant.kitchenDivisions : [];
-  const routedCategories = new Set(departments.flatMap(department => (
-    Array.isArray(department?.categories) ? department.categories.map(normalizeKey) : []
-  )));
-  return ensureKdsItemIdentities(items.map(item => {
-    const kdsRouted = kitchenEnabled && (departments.length === 0 || routedCategories.has(normalizeKey(item.category)));
-    return {
-      ...item,
-      kdsRouted,
-      status: kdsRouted ? OrderStatus.PENDING : OrderStatus.SERVED,
-    };
-  }));
-};
 
 // ─── Main Component ──────────────────────────────────────────────────────────
 const OnlineShopPage: React.FC<{ slug: string }> = ({ slug }) => {
@@ -99,6 +85,26 @@ const OnlineShopPage: React.FC<{ slug: string }> = ({ slug }) => {
           .single();
 
         if (error || !data) { setError('Shop not found.'); return; }
+        const confirmation = new URLSearchParams(window.location.search).get('shop_bill');
+        if (confirmation) {
+          const response = await fetch('/api/toyyibpay?action=confirm', {
+            method:'POST',headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({checkoutSessionId:confirmation}),
+          });
+          const result = await response.json();
+          if (!response.ok || !result.orderId || result.slug !== slug) {
+            setError(result.error || 'Order could not be verified.'); return;
+          }
+          setConfirmedOrderId(result.orderId);
+          setCheckoutStep('confirmed');
+          window.history.replaceState({}, '', '/?r=' + encodeURIComponent(slug));
+        } else {
+          const {data: plan} = await supabase.from('subscriptions').select('*').eq('restaurant_id',data.id).maybeSingle();
+          if (!plan || isSubscriptionLockDue(plan) || !['pro','pro_plus'].includes(plan.plan_id) ||
+              !data.settings?.features?.onlineShopEnabled) {
+            setError('This shop is currently unavailable.'); return;
+          }
+        }
         setRestaurant({
           ...data,
           kitchenEnabled: data.kitchen_enabled === true || data.kitchenEnabled === true,
@@ -123,6 +129,7 @@ const OnlineShopPage: React.FC<{ slug: string }> = ({ slug }) => {
 
   // ── Check existing Supabase session ───────────────────────────────────────
   useEffect(() => {
+    if (testTables) return;
     supabase.auth.getSession().then(({ data }) => {
       if (data.session?.user) setCurrentUser(data.session.user);
     });
@@ -278,6 +285,18 @@ const OnlineShopPage: React.FC<{ slug: string }> = ({ slug }) => {
         `Payment: ${selectedPayment.label}`,
       ].filter(Boolean).join(' | ');
 
+      if (selectedPayment.id === 'online') {
+        const response = await fetch('/api/toyyibpay?action=create',{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({source:'storefront', restaurantId:restaurant.id, items:cart,
+            total:totalWithDelivery.toFixed(2), deliveryId:selectedDelivery.id, remark,
+            customerId:currentUser?.id}),
+        });
+        const result = await response.json();
+        if (!response.ok || !result.url) throw new Error(result.error || 'Checkout unavailable.');
+        window.location.assign(result.url);
+        return;
+      }
       const { error } = await supabase.from('orders').insert({
         id: orderId,
         restaurant_id: restaurant.id,
@@ -299,7 +318,7 @@ const OnlineShopPage: React.FC<{ slug: string }> = ({ slug }) => {
       setCheckoutStep('confirmed');
       setCart([]);
     } catch (e: any) {
-      alert('Failed to place order. Please try again.');
+      alert(e.message || 'Failed to place order. Please try again.');
     } finally {
       setIsPlacingOrder(false);
     }
@@ -506,7 +525,7 @@ const OnlineShopPage: React.FC<{ slug: string }> = ({ slug }) => {
                 <button
                   onClick={() => {
                     if (checkoutStep === 'auth') setCheckoutStep('cart');
-                    else if (checkoutStep === 'details') setCheckoutStep(currentUser ? 'cart' : 'auth');
+                    else if (checkoutStep === 'details') setCheckoutStep(testTables || currentUser ? 'cart' : 'auth');
                     else if (checkoutStep === 'payment') setCheckoutStep('details');
                   }}
                   className="p-2 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-lg transition-all"
@@ -568,7 +587,7 @@ const OnlineShopPage: React.FC<{ slug: string }> = ({ slug }) => {
                       <span className="font-black dark:text-white">{currencySymbol} {cartTotal.toFixed(2)}</span>
                     </div>
                     <button
-                      onClick={() => setCheckoutStep(currentUser ? 'details' : 'auth')}
+                      onClick={() => setCheckoutStep(testTables || currentUser ? 'details' : 'auth')}
                       className="w-full py-3.5 bg-orange-500 text-white rounded-2xl font-black text-sm uppercase tracking-widest hover:bg-orange-600 transition-all flex items-center justify-center gap-2"
                     >
                       Checkout <ChevronRight size={16} />
@@ -682,7 +701,7 @@ const OnlineShopPage: React.FC<{ slug: string }> = ({ slug }) => {
                           <div>
                             <p className={`text-xs font-black uppercase tracking-widest ${selectedPayment?.id === method.id ? 'text-orange-600 dark:text-orange-400' : 'dark:text-white'}`}>{method.label}</p>
                             {method.id === 'cod' && <p className="text-[9px] text-gray-400">Pay at your door</p>}
-                            {method.id === 'online' && <p className="text-[9px] text-gray-400">Pay online — vendor will share payment link</p>}
+                            {method.id === 'online' && <p className="text-[9px] text-gray-400">Pay securely with ToyyibPay</p>}
                           </div>
                         </button>
                       ))}

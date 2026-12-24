@@ -23,7 +23,7 @@ const LoginPage: React.FC<Props> = ({ onLogin, onBack, onRegister }) => {
     setIsResuming(true);
     setError('');
     try {
-      const response = await fetch('/api/stripe/create-checkout', {
+      const response = await fetch('/api/toyyibpay?action=create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ restaurantId: pendingRestaurantId, source: 'resume' }),

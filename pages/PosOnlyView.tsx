@@ -1,3 +1,4 @@
+import { cacheKey } from '../lib/browserDatabaseMode';
 // pages/PosOnlyView.tsx
 
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
@@ -583,7 +584,6 @@ const PosOnlyView: React.FC<Props> = ({
     return 'COUNTER';
   });
   const [planLockNow, setPlanLockNow] = useState(() => new Date());
-  const [planLockSubmitOverride, setPlanLockSubmitOverride] = useState(false);
   const [counterMode, setCounterMode] = useState<'SAVED_BILL' | 'COUNTER_ORDER' | 'QR_ORDER'>('COUNTER_ORDER');
   const [selectedQrOrderForPayment, setSelectedQrOrderForPayment] = useState<Order | null>(null);
   const [qrOrderFilter, setQrOrderFilter] = useState<OrderStatus | 'ONGOING_ALL' | 'ALL'>('ONGOING_ALL');
@@ -701,9 +701,9 @@ const PosOnlyView: React.FC<Props> = ({
   }, [subscription?.access_lock_at, subscription?.current_period_end, subscription?.trial_end]);
 
   useEffect(() => {
-    setPlanLockSubmitOverride(false);
     setPlanLockNow(new Date());
   }, [
+    subscription?.status,
     subscription?.access_locked,
     subscription?.access_lock_at,
     subscription?.current_period_end,
@@ -2007,7 +2007,7 @@ const PosOnlyView: React.FC<Props> = ({
     }
     setProfileSaving(true);
     try {
-      const rawUser = localStorage.getItem('qs_user');
+      const rawUser = localStorage.getItem(cacheKey('qs_user'));
       const currentUser = rawUser ? JSON.parse(rawUser) : null;
       if (!currentUser?.id) throw new Error('User session not found.');
 
@@ -4239,7 +4239,7 @@ const PosOnlyView: React.FC<Props> = ({
   const getLocalReportSeedOrders = (): Order[] => {
     let globalCachedOrders: Order[] = [];
     try {
-      const parsed = JSON.parse(localStorage.getItem('qs_cache_orders') || '[]');
+      const parsed = JSON.parse(localStorage.getItem(cacheKey('qs_cache_orders')) || '[]');
       globalCachedOrders = Array.isArray(parsed) ? parsed : [];
     } catch {
       globalCachedOrders = [];
@@ -7013,13 +7013,13 @@ const PosOnlyView: React.FC<Props> = ({
   const isOrderAcceptanceManagedByKitchen = showKitchenFeature;
   const [showUpgradeModal, setShowUpgradeModal] = useState(false);
   const isKitchenUser = userRole === 'KITCHEN';
-  const isPlanAccessLocked = isSubscriptionAccessLocked(subscription, planLockNow) && !planLockSubmitOverride;
+  const isPlanAccessLocked = isSubscriptionAccessLocked(subscription, planLockNow);
   const showPlanLockOverlay = isPlanAccessLocked && activeTab !== 'BILLING' && activeTab !== 'REPORTS';
   const formatPlanLockDate = (dateStr?: string | null): string => {
     if (!dateStr) return 'Not set';
     const date = new Date(dateStr);
     if (Number.isNaN(date.getTime())) return 'Not set';
-    return date.toLocaleDateString('en-MY', { day: 'numeric', month: 'short', year: 'numeric' });
+    return date.toLocaleString('en-MY', { timeZone: 'Asia/Kuala_Lumpur', dateStyle: 'medium', timeStyle: 'short' });
   };
   const planLockExpiredAt = subscription?.current_period_end || subscription?.trial_end || null;
   const planLockNextExpiry = useMemo(() => {
@@ -11920,7 +11920,7 @@ const PosOnlyView: React.FC<Props> = ({
               onSubscriptionUpdated={onSubscriptionUpdated}
               onComparePlans={onComparePlans}
               onDuitNowSubmitted={() => {
-                setPlanLockSubmitOverride(true);
+                onSubscriptionUpdated?.();
                 setActiveTab('COUNTER');
               }}
             />
@@ -15988,7 +15988,6 @@ const PosOnlyView: React.FC<Props> = ({
           onClose={() => setShowUpgradeModal(false)}
           onUpgraded={(options) => {
             setShowUpgradeModal(false);
-            if (options?.pendingDuitNow) setPlanLockSubmitOverride(true);
             onSubscriptionUpdated?.();
           }}
         />

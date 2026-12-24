@@ -68,7 +68,7 @@ const RenewalBanner: React.FC<Props> = ({ subscription, onRenewClick }) => {
   };
 
   const formattedEnd = endDate
-    ? endDate.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })
+    ? endDate.toLocaleDateString('en-MY', { timeZone: 'Asia/Kuala_Lumpur', day: 'numeric', month: 'short', year: 'numeric' })
     : '';
 
   const isPastDue = subscription.status === 'past_due';

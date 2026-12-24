@@ -1,7 +1,8 @@
+import { billingAdmin, billingVendor } from '../lib/billingSession.js';
 // Vercel serverless function: /api/wallet
 // Handles vendor wallet operations: bank details, transactions, cashout requests
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient } from '@supabase/supabase-js';
+import { createClient } from '../lib/serverDatabase.js';
 
 const supabase = createClient(
   process.env.SUPABASE_URL || 'https://anknjpuiklglykguneax.supabase.co',
@@ -45,6 +46,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const action = req.query.action as string;
 
   try {
+    if (action?.startsWith('admin_') && !await billingAdmin(supabase, req.headers.cookie))
+      return res.status(403).json({error:'Sign in again as administrator.'});
+    if (req.method === 'POST' && !action?.startsWith('admin_') &&
+        !billingVendor(req.headers.cookie || '', req.body?.restaurantId))
+      return res.status(403).json({error:'Sign in again as the vendor.'});
     switch (action) {
 
       // GET /api/wallet?action=bank&restaurantId=...
@@ -144,8 +150,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           return res.status(400).json({ error: 'Valid restaurantId and amount required' });
         }
 
-        if (!['card', 'qr'].includes(method)) {
-          return res.status(400).json({ error: 'Deposit method must be card or qr' });
+        if (method !== 'qr') {
+          return res.status(400).json({ error: 'Use ToyyibPay checkout for online payments.' });
         }
 
         if (method === 'qr') {
@@ -164,7 +170,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           }
         }
 
-        const depositStatus = method === 'qr' ? 'pending' : 'completed';
+        const depositStatus = 'pending';
 
         const { data, error } = await supabase
           .from('wallet_transactions')
@@ -381,29 +387,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
         const balance = await getCompletedWalletBalance(existingTransaction.restaurant_id);
         return res.status(200).json({ transaction: updatedTransaction, balance });
-      }
-
-      // POST /api/wallet?action=record_sale — record an online sale transaction
-      case 'record_sale': {
-        if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-        const { restaurantId, orderId, amount, description } = req.body;
-        if (!restaurantId || !amount) return res.status(400).json({ error: 'restaurantId and amount required' });
-
-        const { data, error } = await supabase
-          .from('wallet_transactions')
-          .insert({
-            restaurant_id: restaurantId,
-            order_id: orderId || null,
-            amount,
-            type: 'sale',
-            status: 'completed',
-            description: description || `Online order payment`,
-          })
-          .select()
-          .single();
-
-        if (error) return res.status(500).json({ error: error.message });
-        return res.status(200).json({ transaction: data });
       }
 
       default:

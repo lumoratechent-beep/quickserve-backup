@@ -1,4 +1,4 @@
-import { CartItem, OrderStatus } from '../src/types';
+import { CartItem, OrderStatus } from '../src/types.js';
 
 export const normalizeKdsScopeKey = (value: unknown): string =>
   String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();

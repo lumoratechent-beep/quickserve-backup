@@ -139,11 +139,7 @@ const UpgradePlanModal: React.FC<Props> = ({ currentPlanId, restaurantId, subscr
     setError('');
 
     try {
-      const renewFrom = changeType === 'upgrade'
-        ? undefined
-        : (subscription?.current_period_end || subscription?.trial_end || undefined);
-
-      const res = await fetch('/api/stripe/create-checkout', {
+      const res = await fetch('/api/toyyibpay?action=create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -152,7 +148,6 @@ const UpgradePlanModal: React.FC<Props> = ({ currentPlanId, restaurantId, subscr
           mode: 'payment',
           source: 'upgrade',
           billingInterval: billingCycle,
-          renewFrom,
           changeType,
         }),
       });
@@ -437,7 +432,7 @@ const UpgradePlanModal: React.FC<Props> = ({ currentPlanId, restaurantId, subscr
       <div className="mt-auto shrink-0 pt-3 text-center lg:pt-4">
         {renderStepDots('mb-2')}
         <p className="text-[10px] font-medium text-gray-400 lg:text-xs">
-          You will be charged the full plan price. Changes take effect immediately. Prices in Malaysian Ringgit (MYR).
+          You will be charged the full plan price. Plan changes take effect immediately after confirmation and retain remaining time. Prices in Malaysian Ringgit (MYR).
         </p>
       </div>
     </div>
@@ -542,9 +537,9 @@ const UpgradePlanModal: React.FC<Props> = ({ currentPlanId, restaurantId, subscr
                   </div>
                 )}
                 <CreditCard size={26} className="text-orange-500" />
-                <p className="mt-4 text-sm font-black uppercase text-gray-900 dark:text-white">Credit / Debit Card</p>
+                <p className="mt-4 text-sm font-black uppercase text-gray-900 dark:text-white">ToyyibPay</p>
                 <p className="mt-2 text-xs font-semibold leading-relaxed text-gray-500 dark:text-gray-400">
-                  Pay securely through Stripe checkout.
+                  FPX online banking or card.
                 </p>
               </button>
 
@@ -782,9 +777,9 @@ const UpgradePlanModal: React.FC<Props> = ({ currentPlanId, restaurantId, subscr
           <div className="mx-auto mb-5 flex h-16 w-16 items-center justify-center rounded-xl bg-orange-100 text-orange-500 dark:bg-orange-900/25">
             <Loader2 size={30} className={isLoading || isRedirecting ? 'animate-spin' : ''} />
           </div>
-          <p className="text-[10px] font-black uppercase tracking-[0.24em] text-orange-500">Stripe Checkout</p>
+          <p className="text-[10px] font-black uppercase tracking-[0.24em] text-orange-500">ToyyibPay Checkout</p>
           <h2 className="mt-2 text-2xl font-black uppercase tracking-tight text-gray-900 dark:text-white">
-            Redirecting to Stripe...
+            Redirecting to ToyyibPay...
           </h2>
           <p className="mt-3 text-sm font-semibold leading-relaxed text-gray-500 dark:text-gray-400">
             Please keep this page open while secure checkout starts for RM {selectedTotalAmount.toFixed(2)}.

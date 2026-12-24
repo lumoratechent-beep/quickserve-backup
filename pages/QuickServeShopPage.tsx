@@ -113,8 +113,8 @@ const QuickServeShopPage: React.FC<Props> = ({ onBack, isDarkMode, onToggleDark 
     const sessionId = params.get('checkout_session_id');
 
     if (shopStatus === 'success' && sessionId) {
-      setMessage({ type: 'info', text: 'Payment received. Finalizing your order...' });
-      fetch('/api/stripe/confirm-checkout', {
+      setMessage({ type: 'info', text: 'Verifying payment...' });
+      fetch(sessionId.startsWith('tp_') ? '/api/toyyibpay?action=confirm' : '/api/stripe/confirm-checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ checkoutSessionId: sessionId }),
@@ -131,7 +131,7 @@ const QuickServeShopPage: React.FC<Props> = ({ onBack, isDarkMode, onToggleDark 
           window.history.replaceState({}, '', SHOP_PATH);
         })
         .catch((error: any) => {
-          setMessage({ type: 'error', text: error?.message || 'Payment was received, but order confirmation needs support review.' });
+          setMessage({ type: 'error', text: error?.message || 'Payment could not be confirmed.' });
         });
     } else if (shopStatus === 'cancelled') {
       setMessage({ type: 'error', text: 'Checkout was cancelled. Your cart is still here when you are ready.' });
@@ -340,7 +340,7 @@ const QuickServeShopPage: React.FC<Props> = ({ onBack, isDarkMode, onToggleDark 
     setCheckoutLoading(true);
     setMessage(null);
     try {
-      const response = await fetch('/api/stripe/create-checkout', {
+      const response = await fetch('/api/toyyibpay?action=create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -571,7 +571,7 @@ const QuickServeShopPage: React.FC<Props> = ({ onBack, isDarkMode, onToggleDark 
 
             <div className="border-t border-gray-200 pt-5 text-sm font-semibold leading-relaxed text-gray-500 dark:border-gray-800 dark:text-gray-400">
               <p className="font-black text-gray-700 dark:text-gray-200">Terms and Conditions</p>
-              <p className="mt-2">Payment is processed securely via Stripe Checkout.</p>
+              <p className="mt-2">Payment is processed securely via ToyyibPay Checkout.</p>
               <p>We will contact you shortly after payment to arrange fulfilment and next steps.</p>
             </div>
           </aside>
@@ -714,7 +714,7 @@ const QuickServeShopPage: React.FC<Props> = ({ onBack, isDarkMode, onToggleDark 
             <div className="space-y-3">
               <div>
                 <h3 className="text-sm font-black uppercase tracking-tight">Customer Details</h3>
-                <p className="mt-1 text-[10px] font-bold uppercase tracking-widest text-gray-400">Required before Stripe payment</p>
+                <p className="mt-1 text-[10px] font-bold uppercase tracking-widest text-gray-400">Required before ToyyibPay payment</p>
               </div>
               <input value={customer.name} onChange={event => setCustomer(prev => ({ ...prev, name: event.target.value }))} placeholder="Full name *" className="h-11 w-full rounded-xl border border-gray-200 bg-gray-50 px-3 text-sm font-bold outline-none focus:border-orange-400 dark:border-gray-700 dark:bg-gray-950 dark:text-white" />
               <input value={customer.email} onChange={event => setCustomer(prev => ({ ...prev, email: event.target.value }))} placeholder="Email *" type="email" className="h-11 w-full rounded-xl border border-gray-200 bg-gray-50 px-3 text-sm font-bold outline-none focus:border-orange-400 dark:border-gray-700 dark:bg-gray-950 dark:text-white" />
@@ -744,7 +744,7 @@ const QuickServeShopPage: React.FC<Props> = ({ onBack, isDarkMode, onToggleDark 
                 className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-orange-500 text-xs font-black uppercase tracking-widest text-white transition hover:bg-orange-600 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {checkoutLoading ? <Loader2 size={16} className="animate-spin" /> : <CreditCard size={16} />}
-                Stripe Checkout
+                ToyyibPay Checkout
               </button>
             </div>
           </aside>

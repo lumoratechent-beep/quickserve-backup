@@ -1,10 +1,11 @@
+import { setBillingCookie } from '../lib/billingSession.js';
 
 import { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient } from '@supabase/supabase-js';
+import { createClient } from '../lib/serverDatabase.js';
 
 const supabaseUrl = 'https://anknjpuiklglykguneax.supabase.co';
 const supabaseAnonKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFua25qcHVpa2xnbHlrZ3VuZWF4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzE5ODkwNTAsImV4cCI6MjA4NzU2NTA1MH0.DUMHeKg0v-1oI9nLT-nZP9cg1eYPI0R4fRNBzE9K2MI';
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
+const supabase = createClient(process.env.SUPABASE_URL || supabaseUrl, process.env.SUPABASE_SERVICE_KEY || supabaseAnonKey);
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   // Handle CORS if needed, but same-origin should be fine
@@ -34,10 +35,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(401).json({ error: 'Invalid username or password' });
     }
 
+    setBillingCookie(res, data);
     if (data.is_active === false) {
       // Return restaurant_id so the frontend can offer "Continue Registration"
       return res.status(403).json({
-        error: 'Your account is not yet active. Please complete card setup to activate your account.',
+        error: 'Your account is not yet active. Complete payment for a pending registration or contact support.',
         code: 'ACCOUNT_INACTIVE',
         restaurantId: data.restaurant_id,
       });

@@ -1,3 +1,4 @@
+import { cacheKey } from '../lib/browserDatabaseMode';
 import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Restaurant, MenuItem, IngredientItem } from '../src/types';
@@ -864,7 +865,7 @@ const InventoryManagement: React.FC<Props> = ({ restaurant, currencySymbol, init
   };
   const getCurrentStaffName = () => {
     try {
-      const saved = localStorage.getItem('qs_user');
+      const saved = localStorage.getItem(cacheKey('qs_user'));
       const user = saved ? JSON.parse(saved) as { username?: string; email?: string } : null;
       return user?.username || user?.email || 'Current staff';
     } catch {

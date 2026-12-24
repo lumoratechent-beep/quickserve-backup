@@ -1,4 +1,6 @@
 export interface SubscriptionAccessDates {
+  status?: string;
+  access_locked?: boolean;
   current_period_end?: string | null;
   trial_end?: string | null;
   access_lock_at?: string | null;
@@ -11,17 +13,19 @@ function parseValidDate(value?: string | null): Date | null {
 }
 
 export function getEffectiveSubscriptionExpiry(input: SubscriptionAccessDates): Date | null {
-  return parseValidDate(input.current_period_end || input.trial_end);
+  if (input.status === 'trialing') return parseValidDate(input.trial_end);
+  return parseValidDate(input.current_period_end ?? input.trial_end);
 }
 
 export function isSubscriptionLockDue(
   input: SubscriptionAccessDates,
   now: Date = new Date()
 ): boolean {
+  if (input.access_locked || (input.status && !['active', 'trialing', 'past_due'].includes(input.status))) return true;
   const scheduledLock = parseValidDate(input.access_lock_at);
   if (scheduledLock && scheduledLock <= now) return true;
-  if (scheduledLock && scheduledLock > now) return false;
+  if (scheduledLock && scheduledLock > now && input.status !== 'trialing') return false;
 
   const expiry = getEffectiveSubscriptionExpiry(input);
-  return Boolean(expiry && expiry <= now);
+  return !expiry || expiry <= now;
 }

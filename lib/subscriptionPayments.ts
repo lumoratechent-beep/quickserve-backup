@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-export type SubscriptionPaymentProvider = 'stripe' | 'duitnow' | 'wallet';
+export type SubscriptionPaymentProvider = 'toyyibpay' | 'stripe' | 'duitnow' | 'wallet';
 export type SubscriptionPaymentStatus = 'pending' | 'succeeded' | 'failed' | 'approved' | 'rejected' | 'cancelled';
 
 export interface SubscriptionPaymentInput {

@@ -1,6 +1,6 @@
 // Vercel serverless function: POST /api/register
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { createClient } from '@supabase/supabase-js';
+import { createClient } from '../lib/serverDatabase.js';
 
 const supabase = createClient(
   process.env.SUPABASE_URL || 'https://anknjpuiklglykguneax.supabase.co',
@@ -77,7 +77,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(500).json({ error: 'Failed to create restaurant.' });
     }
 
-    // Create vendor user (inactive until Stripe card is saved)
+    // Create vendor user
     const { data: newUser, error: userError } = await supabase
       .from('users')
       .insert({
@@ -85,7 +85,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         password,
         role: 'VENDOR',
         restaurant_id: restaurant.id,
-        is_active: false,
+        is_active: true,
         email,
         phone,
       })
@@ -102,22 +102,28 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // Link vendor back to restaurant
     await supabase.from('restaurants').update({ vendor_id: newUser.id }).eq('id', restaurant.id);
 
-    // Create subscription as pending_payment (activated by Stripe webhook after card saved)
+    const now = Date.now();
     const { error: subError } = await supabase
       .from('subscriptions')
       .insert({
         restaurant_id: restaurant.id,
         plan_id: planId,
-        status: 'pending_payment',
+        status: 'trialing',
+        billing_interval: req.body.billingInterval === 'annual' ? 'annual' : 'monthly',
+        trial_start: new Date(now).toISOString(),
+        trial_end: new Date(now + TRIAL_DAYS * 86400000).toISOString(),
       });
 
     if (subError) {
       console.error('Subscription creation error:', subError);
-      // Not fatal — restaurant and user are created, subscription can be fixed manually
+      await supabase.from('restaurants').update({vendor_id:null}).eq('id', restaurant.id);
+      await supabase.from('users').delete().eq('id', newUser.id);
+      await supabase.from('restaurants').delete().eq('id', restaurant.id);
+      return res.status(500).json({ error: 'Failed to start trial.' });
     }
 
     return res.status(201).json({
-      message: 'Registration successful! Please complete card setup.',
+      message: 'Registration successful! Your trial is active.',
       restaurantId: restaurant.id,
     });
   } catch (err: any) {

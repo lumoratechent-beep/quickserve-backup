@@ -1,3 +1,4 @@
+import { isSubscriptionAccessLocked } from '../lib/subscriptionService';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CheckCheck, CheckCircle, ChefHat, ChevronLeft, ChevronRight, Clock, Coffee, Loader2, LogOut, Mail, Maximize2, MessageSquare, Minimize2, Moon, MoreHorizontal, Printer, RefreshCw, Settings, ShoppingBag, Sun, Trash2, X } from 'lucide-react';
 import { CartItem, KitchenDepartment, Order, OrderStatus, Restaurant, Subscription } from '../src/types';
@@ -211,7 +212,7 @@ const KitchenDisplayPage: React.FC<Props> = ({
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
   const kdsPreferencesRequestRef = useRef(0);
 
-  const kitchenEnabled = subscription?.plan_id === 'pro_plus' && restaurant.kitchenEnabled === true;
+  const kitchenEnabled = !isSubscriptionAccessLocked(subscription) && subscription?.plan_id === 'pro_plus' && restaurant.kitchenEnabled === true;
   const kitchenDivisions = useMemo(() => normalizeKitchenDepartments(restaurant.kitchenDivisions), [restaurant.kitchenDivisions]);
   const kitchenAssignedScopes = useMemo(() => (
     Array.isArray(userKitchenCategories)

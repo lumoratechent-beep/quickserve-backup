@@ -2117,11 +2117,7 @@ const AdminView: React.FC<Props> = ({
     if (!planEditModal) return;
     setSavingPlan(true);
     try {
-      const { error } = await supabase.rpc('admin_set_subscription_plan', {
-        p_restaurant_id: planEditModal.restaurantId,
-        p_plan_id: planEditValue,
-      });
-      if (error) throw error;
+      await editSubscription(planEditModal.restaurantId, 'plan', {plan_id:planEditValue});
       await refreshSubscriptions();
       toast(`${planEditModal.restaurantName} changed to ${PRICING_PLANS.find(plan => plan.id === planEditValue)?.name || planEditValue}.`, 'success');
       setPlanEditModal(null);
@@ -2142,12 +2138,9 @@ const AdminView: React.FC<Props> = ({
 
     setSavingExpiry(true);
     try {
-      const { error } = await supabase.rpc('admin_set_subscription_expiry', {
-        p_restaurant_id: expiryEditModal.restaurantId,
-        p_new_expiry: newExpiry.toISOString(),
-        p_note: expiryEditNote.trim() || null,
+      await editSubscription(expiryEditModal.restaurantId, 'expiry', {
+        expiry: newExpiry.toISOString(), note: expiryEditNote.trim() || null,
       });
-      if (error) throw error;
       await Promise.all([refreshSubscriptions(), refreshSubscriptionHistory()]);
       toast(`Expiry updated to ${newExpiry.toLocaleString()}.`, 'success');
       setExpiryEditModal(null);
@@ -2206,30 +2199,16 @@ const AdminView: React.FC<Props> = ({
     setPlanLockDateTime(toDateTimeLocalValue(hasFutureLock ? lockAt : new Date(Date.now() + 60 * 60 * 1000)));
   };
 
-  const writePlanLock = async (restaurantId: string, patch: Record<string, any>) => {
-    const existingSub = subscriptions[restaurantId];
-    const now = new Date();
-
-    if (existingSub) {
-      const { error } = await supabase
-        .from('subscriptions')
-        .update({ ...patch, updated_at: now.toISOString() })
-        .eq('restaurant_id', restaurantId);
-      if (error) throw error;
-      return;
-    }
-
-    const { error } = await supabase.from('subscriptions').insert({
-      restaurant_id: restaurantId,
-      plan_id: 'basic',
-      status: 'active',
-      trial_start: now.toISOString(),
-      trial_end: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-      ...patch,
-      updated_at: now.toISOString(),
+  const editSubscription = async (restaurantId: string, operation: string, patch: Record<string,unknown>) => {
+    const response = await fetch('/api/stripe/billing?action=admin-edit', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({restaurantId, operation, patch}),
     });
-    if (error) throw error;
+    if (!response.ok) throw new Error((await response.json()).error || 'Subscription update failed.');
   };
+
+  const writePlanLock = (restaurantId: string, patch: Record<string,unknown>) =>
+    editSubscription(restaurantId, 'lock', patch);
 
   const handleSavePlanLock = async () => {
     if (!planLockModal) return;
@@ -2387,6 +2366,7 @@ const AdminView: React.FC<Props> = ({
       duitnow: 'DuitNow',
       subscription_income: 'Subscription',
       stripe: 'Stripe',
+      toyyibpay: 'ToyyibPay',
       paid: 'Cash',
       free: 'Free',
     };
@@ -2427,7 +2407,7 @@ const AdminView: React.FC<Props> = ({
       const { data } = await supabase
         .from('billing_records')
         .select('id')
-        .eq('created_by', 'stripe')
+        .in('created_by', ['stripe', 'toyyibpay'])
         .gt('created_at', seenAt)
         .limit(1);
       if (active) setHasUnreadStripeIncome(Boolean(data?.length));
@@ -3541,13 +3521,7 @@ const AdminView: React.FC<Props> = ({
       if (restaurantId) {
         const kitchenEnabled = formVendor.planId === 'pro_plus';
         await supabase.from('restaurants').update({ kitchen_enabled: kitchenEnabled }).eq('id', restaurantId);
-        const { data: existingSub } = await supabase.from('subscriptions').select('id').eq('restaurant_id', restaurantId).single();
-        if (existingSub) {
-          await supabase.from('subscriptions').update({ plan_id: formVendor.planId, updated_at: new Date().toISOString() }).eq('restaurant_id', restaurantId);
-        } else {
-          await supabase.from('subscriptions').insert({ restaurant_id: restaurantId, plan_id: formVendor.planId, status: 'active', trial_start: new Date().toISOString(), trial_end: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString() });
-        }
-        // Refresh subscriptions
+        await editSubscription(restaurantId, 'vendor', {plan_id:formVendor.planId});
         const { data: subData } = await supabase.from('subscriptions').select('*');
         if (subData) {
           const map: Record<string, Subscription> = {};
@@ -4431,6 +4405,8 @@ const AdminView: React.FC<Props> = ({
                               <span className="inline-flex px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-pink-50 dark:bg-pink-900/20 text-pink-600">DuitNow</span>
                             ) : txn.extensionType === 'subscription_income' ? (
                               <span className="inline-flex px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-pink-50 dark:bg-pink-900/20 text-pink-600">Subscription Income</span>
+                            ) : txn.extensionType === 'toyyibpay' ? (
+                              <span className="text-xs font-bold text-emerald-600">ToyyibPay</span>
                             ) : txn.extensionType === 'stripe' ? (
                               <span className="inline-flex px-2 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-purple-50 dark:bg-purple-900/20 text-purple-600">Stripe</span>
                             ) : txn.extensionType === 'paid' ? (

@@ -1,3 +1,4 @@
+import { cacheKey } from './browserDatabaseMode';
 import { CartItem, OrderStatus, OrderSource } from '../src/types';
 
 export interface OfflineOrder {
@@ -23,9 +24,9 @@ export interface OfflineOrder {
   synced?: boolean; // Whether it's been successfully synced
 }
 
-const QUEUE_STORAGE_KEY = 'qs_offline_orders_queue';
-const ORDER_NUMBER_TRACKER_KEY = 'qs_offline_order_numbers';
-const ORDER_ID_CACHE_KEY = 'qs_successful_order_ids';
+const QUEUE_STORAGE_KEY = cacheKey('qs_offline_orders_queue');
+const ORDER_NUMBER_TRACKER_KEY = cacheKey('qs_offline_order_numbers');
+const ORDER_ID_CACHE_KEY = cacheKey('qs_successful_order_ids');
 
 /**
  * Track the highest order number per location code
@@ -61,7 +62,7 @@ const readJsonArray = <T = any>(key: string): T[] => {
 const getCachedOrderIds = (): string[] => {
   const ids = new Set<string>();
 
-  readJsonArray<{ id?: string }>('qs_cache_orders').forEach(order => {
+  readJsonArray<{ id?: string }>(cacheKey('qs_cache_orders')).forEach(order => {
     if (typeof order?.id === 'string') ids.add(order.id);
   });
 

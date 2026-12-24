@@ -83,3 +83,16 @@ test('keeps provisional DuitNow access active without changing expired plan expi
   assert.equal(getRenewalStatus(sub, duringGrace), 'urgent');
   assert.equal(isSubscriptionActive(sub, duringGrace), true);
 });
+
+test('all access checks block inactive statuses even with time remaining', () => {
+  const now = new Date('2026-06-01');
+  for (const status of ['unpaid','pending_payment','canceled'] as const) {
+    const sub = makeSubscription({status, access_lock_at:'2026-07-01'});
+    assert.equal(getSubscriptionAccessLockState(sub, now), 'locked');
+    assert.equal(getRenewalStatus(sub, now), 'blocked');
+    assert.equal(isSubscriptionActive(sub, now), false);
+  }
+  assert.equal(getSubscriptionAccessLockState(null, now), 'locked');
+  assert.equal(isSubscriptionActive(makeSubscription({current_period_end:'invalid'}), now), false);
+  assert.equal(isSubscriptionActive(makeSubscription({status:'trialing',trial_end:'2026-06-01'}),now),false);
+});
