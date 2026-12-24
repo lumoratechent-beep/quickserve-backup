@@ -47,7 +47,7 @@ root.render(
   <React.Suspense fallback={<QuickServeLoader />}>
     {testTables && (
       <div className="pointer-events-none fixed bottom-1 left-1/2 -translate-x-1/2 rounded bg-amber-300 px-3 py-1 text-xs font-bold text-slate-950" style={{zIndex:2147483647}}>
-        UAT ? Test data only ? Sandbox payments
+        UAT &middot; Test data only &middot; Sandbox payments
       </div>
     )}
     {receiptMatch ? (
